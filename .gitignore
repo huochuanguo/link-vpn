@@ -1,0 +1,32 @@
+# Generated release payloads
+/bin/
+/manifest.json
+/dist/
+/build/
+*.tar.gz
+*.zip
+
+# Local configuration, credentials and diagnostics
+.env
+.env.*
+!.env.example
+profiles.json
+config.toml
+*.log
+*.pcap
+*.pcapng
+*.key
+*.pem
+
+# Python, editor and test caches
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.coverage
+coverage.xml
+.idea/
+.vscode/
+*.swp
+*.tmp
+.DS_Store

@@ -1,0 +1,38 @@
+#!/usr/bin/python3 -I
+"""Fixed-command PolicyKit helper. Never interprets credentials or user commands."""
+import os
+import sys
+
+if os.geteuid() != 0 or len(sys.argv) != 1:
+    sys.exit(1)
+
+properties = [
+    'DynamicUser=yes',
+    'AmbientCapabilities=CAP_NET_ADMIN',
+    'CapabilityBoundingSet=CAP_NET_ADMIN',
+    'NoNewPrivileges=yes',
+    'ProtectSystem=strict',
+    'ProtectHome=yes',
+    'PrivateTmp=yes',
+    'ProtectKernelTunables=yes',
+    'ProtectKernelModules=yes',
+    'ProtectKernelLogs=yes',
+    'ProtectControlGroups=yes',
+    'RestrictSUIDSGID=yes',
+    'LockPersonality=yes',
+    'RestrictRealtime=yes',
+    'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK',
+    'DevicePolicy=closed',
+    'DeviceAllow=/dev/net/tun rw',
+    'UMask=0077',
+    'LimitCORE=0',
+    'KillMode=control-group',
+    'TimeoutStopSec=10',
+    'RuntimeDirectory=link-vpn',
+    'WorkingDirectory=/run/link-vpn',
+]
+args = ['systemd-run', '--system', '--quiet', '--pipe', '--wait', '--collect',
+        '--service-type=exec', '--unit=link-vpn']
+args += ['--property=' + value for value in properties]
+args += ['--', '/opt/link-vpn/bin/link-core']
+os.execve('/usr/bin/systemd-run', args, {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8'})

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Link VPN
+Comment=VPN 客户端
+Exec=/usr/bin/python3 -I /opt/link-vpn/ui/app.py
+Icon=network-vpn-symbolic
+Terminal=false
+Categories=Network;
+StartupNotify=true
+StartupWMClass=org.linkvpn.Client
