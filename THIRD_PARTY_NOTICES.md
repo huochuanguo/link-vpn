@@ -8,6 +8,10 @@ Link VPN 的协议实现基于 ZJU-Connect v1.3.1：
 
 本分发包含独立的 GTK 界面、服务器配置与密钥环管理、证书指纹验证补丁、受限的系统权限助手，以及 `core/cmd/link-core` 入口。该入口采用显式服务器配置和受控 TUN 路由，不使用上游原命令行入口。
 
+Server 版本另包含无图形依赖的命令行管理工具、AES-256-GCM 加密凭据、systemd 后台运行入口，以及 Debian 安装包构建脚本；沿用相同协议核心及许可证。
+
 Link VPN 与协议服务商、上游项目作者或用户连接的单位不存在官方隶属关系。界面中的产品名称不替代或删除上游版权归属。再次分发、修改或提供网络服务时，请遵守 AGPL-3.0 的相应源码与授权义务。
 
 Go 依赖及固定版本见 `core/go.mod`、`core/go.sum`；依赖项仍各自适用其许可证。GTK、libadwaita 和 GNOME Secret Service 由系统提供。
+
+Server 版的 Python 加密使用 Ubuntu 软件源提供的 `python3-cryptography`（其项目采用 Apache-2.0 或 BSD 许可），不在源码归档中捆绑该库；包版本由目标系统维护。核心解密使用 Go 标准库。

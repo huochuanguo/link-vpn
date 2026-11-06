@@ -42,7 +42,7 @@ type Request struct {
 	AllowLegacy bool   `json:"allow_legacy"`
 }
 
-// This personal client preserves the default route and rejects VPN routes that
+// This client preserves the default route and rejects VPN routes that
 // cover gateway IPs. Its underlay therefore needs no privileged device binding.
 type directUnderlay struct {
 	net.Dialer
@@ -110,12 +110,23 @@ func normalizeServer(value string) (string, error) {
 }
 
 func emit(event string, fields map[string]any) {
+	if serviceMode && event == "traffic" {
+		return
+	}
 	if fields == nil {
 		fields = map[string]any{}
 	}
 	fields["event"] = event
 	outputMu.Lock()
 	defer outputMu.Unlock()
+	if serviceMode {
+		if event == "connected" {
+			notifySystemd("READY=1\nSTATUS=VPN connected")
+		}
+		if event == "error" && permanentServiceError(fields["code"]) {
+			serviceExitCode = 78
+		}
+	}
 	_ = json.NewEncoder(os.Stdout).Encode(fields)
 }
 
@@ -263,14 +274,22 @@ func routeAllowed(cidr string, protected []net.IP) bool {
 }
 
 func run(reader *bufio.Reader) error {
-	if os.Geteuid() == 0 {
-		emit("error", map[string]any{"code": "isolation_failed"})
-		return errors.New("refusing to run VPN data plane as root")
-	}
 	req, err := readRequest(reader)
 	if err != nil {
 		emit("error", map[string]any{"code": "invalid_request"})
 		return err
+	}
+	return runRequest(req, reader)
+}
+
+func runRequest(req Request, reader *bufio.Reader) error {
+	if os.Geteuid() == 0 {
+		emit("error", map[string]any{"code": "isolation_failed"})
+		return errors.New("refusing to run VPN data plane as root")
+	}
+	if _, err := net.InterfaceByName(interfaceName); err == nil {
+		emit("error", map[string]any{"code": "interface_in_use"})
+		return errors.New("another VPN connection is already active")
 	}
 	verify, err := certpin.Verifier(req.Fingerprint)
 	if err != nil {
@@ -278,19 +297,21 @@ func run(reader *bufio.Reader) error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer cancel()
-	go func() {
-		for {
-			line, err := reader.ReadSlice('\n')
-			if err != nil {
-				cancel()
-				return
+	if reader != nil {
+		go func() {
+			for {
+				line, err := reader.ReadSlice('\n')
+				if err != nil {
+					cancel()
+					return
+				}
+				if len(line) < 1000 && strings.Contains(string(line), "disconnect") {
+					cancel()
+					return
+				}
 			}
-			if len(line) < 1000 && strings.Contains(string(line), "disconnect") {
-				cancel()
-				return
-			}
-		}
-	}()
+		}()
+	}
 	gateway := req.Server
 	host, _, _ := net.SplitHostPort(gateway)
 	resolveContext, stopResolve := context.WithTimeout(ctx, 10*time.Second)
@@ -489,8 +510,12 @@ func main() {
 	defer func() {
 		if recover() != nil {
 			emit("error", map[string]any{"code": "internal_error"})
+			os.Exit(1)
 		}
 	}()
+	if len(os.Args) == 2 && os.Args[1] == "--service" {
+		os.Exit(serviceMain())
+	}
 	if len(os.Args) == 3 && os.Args[1] == "--probe" {
 		if err := probe(os.Args[2]); err != nil {
 			emit("error", map[string]any{"code": "probe_failed"})
@@ -498,7 +523,7 @@ func main() {
 		return
 	}
 	if len(os.Args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: link-core [--probe host:port]")
+		fmt.Fprintln(os.Stderr, "usage: link-core [--probe host:port | --service]")
 		os.Exit(2)
 	}
 	emit("ready", nil)

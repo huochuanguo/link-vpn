@@ -1,0 +1,180 @@
+package main
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/json"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func serviceCredential(t *testing.T) (string, []byte, []byte) {
+	t.Helper()
+	directory := t.TempDir()
+	request := Request{Server: "vpn.example:443", Username: "synthetic-user", Password: "synthetic-secret", Fingerprint: strings.Repeat("a", 64)}
+	data, err := json.MarshalIndent(request, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "master.key"), key, 0400); err != nil {
+		t.Fatal(err)
+	}
+	return directory, data, key
+}
+
+func sealTestCredential(t *testing.T, data, key []byte) []byte {
+	t.Helper()
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		t.Fatal(err)
+	}
+	return aead.Seal(append([]byte(credentialMagic), nonce...), nonce, data, []byte(credentialMagic))
+}
+
+func TestServiceReadsOnlyStrictProtectedCredential(t *testing.T) {
+	directory, data, key := serviceCredential(t)
+	path := filepath.Join(directory, "connection.cred")
+	if err := os.WriteFile(path, sealTestCredential(t, data, key), 0600); err != nil {
+		t.Fatal(err)
+	}
+	request, err := readServiceRequest(directory)
+	if err != nil || request.Server != "vpn.example:443" || request.Password != "synthetic-secret" {
+		t.Fatal("valid encrypted systemd credential was not loaded")
+	}
+	for _, value := range []string{string(data) + "{}", `{"password":"synthetic-secret","exec":"bad"}`, strings.Repeat("x", 12001)} {
+		if err := os.WriteFile(path, sealTestCredential(t, []byte(value), key), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readServiceRequest(directory); err == nil || strings.Contains(err.Error(), "synthetic-secret") {
+			t.Fatal("invalid credential accepted or disclosed in error")
+		}
+	}
+	if _, err := readServiceRequest("relative/path"); err == nil {
+		t.Fatal("relative credential directory accepted")
+	}
+}
+
+func TestServiceRejectsTamperingOrUnencryptedCredential(t *testing.T) {
+	directory, data, key := serviceCredential(t)
+	encrypted := sealTestCredential(t, data, key)
+	for _, index := range []int{0, len(credentialMagic) - 1, len(credentialMagic), len(encrypted) - 1} {
+		damaged := append([]byte(nil), encrypted...)
+		damaged[index] ^= 1
+		os.WriteFile(filepath.Join(directory, "connection.cred"), damaged, 0600)
+		if _, err := readServiceRequest(directory); err == nil {
+			t.Fatal("tampered credential accepted")
+		}
+	}
+	for _, value := range [][]byte{data, encrypted[:len(credentialMagic)+12], {}} {
+		os.WriteFile(filepath.Join(directory, "connection.cred"), value, 0600)
+		if _, err := readServiceRequest(directory); err == nil {
+			t.Fatal("plaintext or truncated credential accepted")
+		}
+	}
+	os.WriteFile(filepath.Join(directory, "connection.cred"), encrypted, 0600)
+	os.Chmod(filepath.Join(directory, "master.key"), 0600)
+	for _, wrongKey := range [][]byte{make([]byte, 32), make([]byte, 31), make([]byte, 33)} {
+		os.WriteFile(filepath.Join(directory, "master.key"), wrongKey, 0600)
+		if _, err := readServiceRequest(directory); err == nil {
+			t.Fatal("wrong or invalid key accepted")
+		}
+	}
+	os.Remove(filepath.Join(directory, "master.key"))
+	if _, err := readServiceRequest(directory); err == nil {
+		t.Fatal("missing key accepted")
+	}
+}
+
+func TestServiceRejectsReadableOrSymlinkCredential(t *testing.T) {
+	for _, name := range []string{"connection.cred", "master.key"} {
+		t.Run(name, func(t *testing.T) {
+			directory, data, key := serviceCredential(t)
+			os.WriteFile(filepath.Join(directory, "connection.cred"), sealTestCredential(t, data, key), 0600)
+			path := filepath.Join(directory, name)
+			os.Chmod(path, 0644)
+			if _, err := readServiceRequest(directory); err == nil {
+				t.Fatal("world-readable credential accepted")
+			}
+			other := filepath.Join(directory, "other")
+			os.Rename(path, other)
+			os.Symlink(other, path)
+			if _, err := readServiceRequest(directory); err == nil {
+				t.Fatal("symlink credential accepted")
+			}
+		})
+	}
+}
+
+// The Python suite supplies real cryptography output, including Unicode data,
+// and invokes the pure Go test binary on the target distribution.
+func TestServicePythonCredential(t *testing.T) {
+	directory := os.Getenv("LINK_VPN_TEST_CREDENTIALS")
+	if directory == "" {
+		t.Skip("run through the Python interoperability test")
+	}
+	req, err := readServiceRequest(directory)
+	if err != nil || req.Server != "vpn.example:8443" || req.Username != "synthetic-user" || req.Password != "synthetic-password-测试" || req.Fingerprint != strings.Repeat("a", 64) || req.AllowLegacy {
+		t.Fatal("Python-to-Go credential interoperability failed")
+	}
+}
+
+func TestSystemdReadyNotification(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "notify.sock")
+	listener, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	t.Setenv("NOTIFY_SOCKET", path)
+	notifySystemd("READY=1\nSTATUS=VPN connected")
+	listener.SetReadDeadline(time.Now().Add(time.Second))
+	buffer := make([]byte, 256)
+	n, _, err := listener.ReadFromUnix(buffer)
+	if err != nil || string(buffer[:n]) != "READY=1\nSTATUS=VPN connected" {
+		t.Fatal("readiness notification was not delivered")
+	}
+}
+
+func TestServiceSuppressesTrafficAndStopsRetryingUntrustedIdentity(t *testing.T) {
+	previousMode, previousExit := serviceMode, serviceExitCode
+	previousOutput := os.Stdout
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		os.Stdout = previousOutput
+		serviceMode, serviceExitCode = previousMode, previousExit
+		reader.Close()
+		writer.Close()
+	}()
+	serviceMode, serviceExitCode, os.Stdout = true, 1, writer
+	emit("traffic", map[string]any{"sent": 42})
+	emit("error", map[string]any{"code": "certificate_changed"})
+	writer.Close()
+	output, _ := io.ReadAll(reader)
+	if strings.Contains(string(output), "traffic") || serviceExitCode != 78 {
+		t.Fatal("service journal flooded or certificate change would be retried")
+	}
+	if permanentServiceError("resolve_failed") || permanentServiceError("connection_lost") || !permanentServiceError("authentication_failed") {
+		t.Fatal("incorrect retry policy")
+	}
+}

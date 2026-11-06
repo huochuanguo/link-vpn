@@ -1,4 +1,58 @@
-# Link VPN 0.2 验证记录
+# Link VPN 验证记录
+
+## 桌面打包入口与 README（2026-11-05）
+
+- 新增 `packaging/build_desktop.py`，实际构建带预编译核心的 Ubuntu 24.04 amd64 桌面安装压缩包、完整对应源码和 SHA256SUMS，不写入系统目录、不启动 VPN、不覆盖工作区原有核心或清单。
+- 安装包内 9 项 manifest 载荷逐一通过 SHA-256 校验，归档中 UID/GID 归 root、无符号/硬链接，桌面入口通过 `desktop-file-validate`。源码归档包含核心、界面、两个打包脚本、安装脚本与许可证，排除二进制、个人配置、凭据、日志和缓存。
+- 从对应源码归档独立执行打包脚本成功，得到相同的纯 Go 核心；该核心也与已验证的 Server 0.3.2 核心逐字节一致。
+- README 汇总桌面和 Server 的版本边界、构建与打包、安装依赖、账号密码配置、后台运行、自启、升级、连接数量及常见报错处理。17 段 shell 示例语法、文档相对链接、新脚本的 Python 3.10 语法及 Git 空白检查通过。
+
+本次没有重新在宿主机安装桌面程序、发起真实 VPN 认证或改动正在使用的系统组件。桌面运行仍以 Ubuntu 24.04 为目标，不据此宣称支持 Ubuntu 22.04 GUI；原有联网和权限实测范围见后文。
+
+## Server 0.3.2：首次启动修复（2026-11-05）
+
+修正 `start` / `restart` / `enable` 在调用实际动作之前，将 `systemctl reset-failed` 的非零返回值当作致命错误的问题。安装后从未载入内存的单元，也可能返回 `Unit ... not loaded`；实际 `start` 会自行加载单元。现在清除失败状态只作尽力尝试，真实启动错误仍原样显示并返回非零状态。凭据格式、核心及权限限制未改动，从 0.3.1 升级无需重新 configure。
+
+- 在真实 systemd 255 用户管理器中创建唯一名称的临时 oneshot 单元（只运行 `/usr/bin/true`），复现 `reset-failed` 返回 1 而直接 start 成功。新增 `test_server_systemd.py` 通过 CLI 执行同样流程，确认清除失败状态返回 1 后继续 start 并成功返回。测试不使用 VPN、系统服务或任何真实凭据；临时单元及链接已清理。
+- Ubuntu 22.04 容器和 Ubuntu 24.04 用户命名空间中的全部 20 项命令行与凭据测试通过；新增覆盖 start/restart/enable 的首次启动场景，以及真实启动失败码不会被忽略。加密互通测试使用上一版同一 Go 核心的纯 Go 测试程序。
+- Ubuntu 22.04 中实际安装 0.3.1、生成合成凭据后覆盖升级到 0.3.2，密文和主密钥逐字节及 0600 权限均保持不变。systemd 249 单元静态校验通过；额外构造 `/lib` 与 `/usr/lib` 分开的临时根目录，离线 enable / is-enabled 成功，确认原有单元安装目录可识别。没有使用真实账号或启动 VPN。
+- 新安装包内 CLI、单元和源码保持一致；SHA256SUMS 校验通过。核心源码与构建参数未改动，核心文件与已验证的 0.3.1 逐字节一致。
+
+真实用户管理器测试覆盖此次 systemd 控制流程，但不等同于在目标 Ubuntu 22.04 服务器进行 VPN 登录。目标服务器的凭据加载、VPN 连接和路由仍需实际启动确认。
+
+## Server 0.3.1：Ubuntu 22.04 兼容验证（2026-11-05）
+
+适配范围是无界面的 Server 包，桌面 0.2 仍面向 Ubuntu 24.04。原有连接未被断开，本机系统目录未安装新服务。
+
+- 在独立 Ubuntu 22.04 容器用户空间验证，实际版本为 Python 3.10.12、systemd 249.11、python3-cryptography 3.4.8。测试容器共享宿主机 Linux 6.8 内核，不等同于 Ubuntu 22.04 默认 5.15 内核真机。
+- 22.04 中全部 18 项 `test_server.py` 测试通过。实际使用发行版加密库生成 AES-256-GCM 密文，纯 Go 测试程序成功解密，包括中文密码；覆盖独立随机 nonce、复用主密钥、文件 0600 / 目录 0700、拒绝不安全密钥和符号链接、加密/原子替换失败保留原文件，以及旧格式要求重新配置。
+- Ubuntu 24.04 中，同一组 18 项测试在无宿主机管理员权限的用户命名空间全部通过。常规用户运行完整 Python 套件时权限测试按设计跳过，原有 6 项配置和原生 GTK 回归测试均通过。
+- `go test -race ./internal/certpin ./client/easyconnect ./cmd/link-core` 和 `go vet ./cmd/link-core` 通过。服务入口额外验证篡改头/nonce/密文/认证标签、错误/缺失/短/长密钥、明文或截断配置、额外 JSON 字段及超长数据被拒绝。错误只输出状态码，不输出凭据内容。
+- 纯 Go 测试程序在用户命名空间中通过 `TestDropCapabilitiesAllThreads`，逐线程确认有效、许可、继承和环境能力已释放。
+- `.deb` 在 22.04 容器中通过 `apt install` 安装，依赖满足；无桌面环境且清空环境变量后 `--help`、`--version` 正常。systemd 249 和宿主机 systemd 255 的 `systemd-analyze verify` 静态校验均通过；后者只在临时提取目录替换 ExecStart 路径进行检查。
+- systemd 249 离线 enable / is-enabled / disable 成功，正确生成并移除开机启动链接；没有启动实际 VPN。缺失凭据时核心返回 78。
+- 安装维护脚本通过 `sh -n`，新增 Python 脚本符合 Python 3.10 语法，Git 空白检查通过。安装包与对应源码归档不包含个人配置、主密钥、密码、日志或构建缓存。
+- 最终源码包重新构建的纯 Go 核心与安装包内文件逐字节一致；SHA256SUMS 校验通过。
+
+尚未在以 systemd 249 为 PID 1 的 Ubuntu Server 22.04 真机上验证 `LoadCredential` 的动态用户加载、真实 VPN 登录/路由、断线重连、开机启动或长期稳定性。容器测试验证用户空间依赖、加密互通、安装和单元兼容，不声称覆盖这些完整运行流程。应在目标服务器完成证书核验后首次连接与重启验证。
+
+0.3.1 已用应用主密钥和 AES-GCM 替代下述旧版 systemd host-key 方案；主密钥与密文同存本机，不能防护 root 或完整磁盘/备份泄露。升级 0.3.0 需要重新 configure，详见 SERVER.md。
+
+## Server 0.3.0 新增验证（2026-11-05）
+
+Ubuntu 24.04 amd64 本机完成以下检查，未安装或启动新的系统服务，未替换运行中的桌面核心：
+
+- `go test -race ./internal/certpin ./client/easyconnect ./cmd/link-core` 通过；新增严格运行时凭据解析、文件权限及符号链接拒绝、systemd 就绪通知、日志节流和停止重试策略测试。
+- `unshare -Ur python3 -B -m unittest discover -s tests -p test_server.py -v`：10 项无图形界面测试通过。验证未确认指纹/未允许兼容隧道时不请求密码、拒绝从管道配置、加密失败保留原文件、凭据只经标准输入传递、加密文件权限及无明文副本。测试账号、密码、证书和加密输出均为合成数据，加密命令在单元测试中被替换。
+- 原有 6 项 Python 配置和原生 GTK 回归测试通过。
+- 纯 Go 测试程序在独立用户命名空间验证所有 OS 线程释放有效、许可、继承和环境能力，通过。
+- `go vet ./cmd/link-core`、新增 Python 文件语法和 Git 空白检查通过。
+- `.deb` 可提取，载荷归 root 所有，核心为纯 Go 构建；依赖只有 Python 3、systemd 和 iproute2。安装维护脚本 shell 语法通过；清空图形会话环境后命令行帮助可运行；缺失凭据时核心返回 78。
+- systemd 单元通过 `systemd-analyze verify` 静态校验；校验时仅将核心绝对路径替换为包提取路径，未在本机系统目录部署服务。
+
+尚未在目标 Ubuntu Server 上验证安装、真实 systemd 加密凭据加载、开机自启、自动重连或真实 VPN 连通性。尝试在临时挂载/用户命名空间中调用真实 `systemd-creds`，该环境无法创建 host key（ENOENT），未据此声称加密集成通过；没有改动宿主机主密钥，也没有回退到明文。需要在目标服务器使用 `configure`、`start` 完成最终验证。已有 0.2 实际联网结果见下文，不等同于 Server 版的真机测试。
+
+## 桌面 0.2 既有记录
 
 日期：2026-11-04。环境：Ubuntu 24.04.4 LTS x86_64，Go 1.27.3，GTK 4.14.5，libadwaita 1.5。
 

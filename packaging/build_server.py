@@ -1,0 +1,128 @@
+#!/usr/bin/python3
+"""Build an Ubuntu Server 22.04/24.04 amd64 package and matching source archive."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tarfile
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = '0.3.2'
+
+
+def write(path, content, mode=0o644):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content)
+    path.chmod(mode)
+
+
+def source_files():
+    # Explicit source roots; never walk user configuration, .git, build caches,
+    # binaries or unrelated files from the surrounding workspace.
+    top = ['.gitignore', 'LICENSE', 'README.md', 'SERVER.md', 'THIRD_PARTY_NOTICES.md',
+           'VALIDATION.md', 'install.py', 'make_manifest.py', 'Link VPN.desktop']
+    paths = [ROOT / name for name in top]
+    for directory in ['core', 'ui', 'system', 'tests', 'server', 'packaging']:
+        paths.extend((ROOT / directory).rglob('*'))
+    for path in sorted(set(paths)):
+        if path.is_symlink():
+            raise RuntimeError('Source archive cannot contain symlinks: ' + str(path))
+        if not path.is_file() or '__pycache__' in path.parts or '.git' in path.parts or path.suffix in {'.pyc', '.log', '.cred', '.deb'}:
+            continue
+        if path not in [ROOT / name for name in top] and path.suffix not in {'.go', '.py', '.md', '.yml', '.yaml', '.png', '.plist', '.policy', '.service'} and path.name not in {'LICENSE', 'Dockerfile', 'go.mod', 'go.sum', '.gitignore', 'config.toml.example', 'link-vpn-helper'}:
+            continue
+        yield path
+
+
+def build(output, go):
+    output.mkdir(parents=True, exist_ok=True)
+    stem = f'link-vpn-server_{VERSION}_amd64'
+    with tempfile.TemporaryDirectory(prefix='link-vpn-server-build-') as directory:
+        stage = Path(directory) / 'package'
+        binary = stage / 'opt/link-vpn-server/bin/link-core'
+        binary.parent.mkdir(parents=True)
+        environment = dict(os.environ, CGO_ENABLED='0', GOOS='linux', GOARCH='amd64')
+        subprocess.run([go, '-C', str(ROOT / 'core'), 'build', '-trimpath', '-buildvcs=false', '-ldflags=-s -w',
+                        '-o', str(binary), './cmd/link-core'], env=environment, check=True)
+        binary.chmod(0o755)
+        cli = stage / 'usr/sbin/link-vpn-server'
+        cli.parent.mkdir(parents=True)
+        shutil.copyfile(ROOT / 'server/cli.py', cli)
+        cli.chmod(0o755)
+        service = stage / 'usr/lib/systemd/system/link-vpn-server.service'
+        service.parent.mkdir(parents=True)
+        shutil.copyfile(ROOT / 'server/link-vpn-server.service', service)
+        service.chmod(0o644)
+        docs = stage / 'usr/share/doc/link-vpn-server'
+        docs.mkdir(parents=True)
+        for name in ['LICENSE', 'README.md', 'SERVER.md', 'THIRD_PARTY_NOTICES.md', 'VALIDATION.md']:
+            shutil.copyfile(ROOT / name, docs / name)
+            (docs / name).chmod(0o644)
+        write(stage / 'DEBIAN/control', f'''Package: link-vpn-server
+Version: {VERSION}
+Section: net
+Priority: optional
+Architecture: amd64
+Maintainer: Link VPN contributors
+Depends: python3 (>= 3.10), python3-cryptography (>= 3.4.8), systemd (>= 249), iproute2
+Installed-Size: {sum(p.stat().st_size for p in stage.rglob('*') if p.is_file()) // 1024 + 1}
+Description: Headless VPN client with encrypted credentials
+ Native Ubuntu Server 22.04/24.04 client with pinned certificates, managed routes,
+ privilege separation, and optional boot-time connection.
+''')
+        write(stage / 'DEBIAN/postinst', '''#!/bin/sh
+set -e
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+fi
+echo 'Link VPN Server installed. Run: sudo link-vpn-server configure'
+exit 0
+''', 0o755)
+        write(stage / 'DEBIAN/prerm', '''#!/bin/sh
+set -e
+case "$1" in
+    remove|deconfigure)
+        if [ -d /run/systemd/system ]; then
+            systemctl stop link-vpn-server.service || true
+            systemctl disable link-vpn-server.service || true
+        fi
+        ;;
+esac
+exit 0
+''', 0o755)
+        write(stage / 'DEBIAN/postrm', '''#!/bin/sh
+set -e
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+fi
+# Operator credentials are intentionally retained during remove/purge.
+exit 0
+''', 0o755)
+        stage.chmod(0o755)
+        for path in stage.rglob('*'):
+            if path.is_dir():
+                path.chmod(0o755)
+        subprocess.run(['dpkg-deb', '--root-owner-group', '--build', str(stage), str(output / (stem + '.deb'))], check=True)
+    source = output / f'link-vpn-{VERSION}-source.tar.gz'
+    with tarfile.open(source, 'w:gz') as archive:
+        for path in source_files():
+            info = archive.gettarinfo(str(path), arcname=f'link-vpn-{VERSION}/' + path.relative_to(ROOT).as_posix())
+            info.uid = info.gid = 0
+            info.uname = info.gname = 'root'
+            with path.open('rb') as stream:
+                archive.addfile(info, stream)
+    names = [stem + '.deb', source.name]
+    checksums = ''.join(hashlib.sha256((output / name).read_bytes()).hexdigest() + '  ' + name + '\n' for name in names)
+    write(output / 'SHA256SUMS', checksums)
+    print('Artifacts: ' + str(output))
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', type=Path, default=ROOT / 'dist/server')
+    parser.add_argument('--go', default='go', help='Go executable (1.26 or newer)')
+    arguments = parser.parse_args()
+    build(arguments.output.resolve(), arguments.go)

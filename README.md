@@ -1,57 +1,268 @@
-# Link VPN 0.2
+# Link VPN
 
-Link VPN 是一个面向 Ubuntu 24.04 x86_64 的独立 VPN 客户端。服务器地址由用户配置，程序不内置专用服务器、单位名称或内网测试地址。
+Link VPN 是独立的 VPN 客户端，服务器地址由用户填写，不内置专用服务器、单位名称或内网测试地址。当前兼容 EasyConnect 协议的账号密码认证，不支持任意 VPN 协议，短信、扫码和证书账号认证暂不支持。来源及授权见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 和 [LICENSE](LICENSE)。
 
-支持保存和切换多个连接、账号密码登录、证书指纹确认、系统密钥环存储、IPv4 内网直连和自定义 TCP 连通性测试。同一时间连接一个服务器。当前复用的是 EasyConnect 兼容协议核心，并不支持所有 VPN 协议；短信、扫码、证书账号认证、自动重连和后台驻留尚未实现。来源及授权见 `THIRD_PARTY_NOTICES.md` 与 `LICENSE`。
+| 版本 | 适用环境 | 使用方式 | 分发格式 |
+| --- | --- | --- | --- |
+| Desktop 0.2.0 | Ubuntu 24.04，amd64/x86_64，图形桌面 | GTK 界面、系统密钥环；关闭窗口即断开 | 带已编译核心的 `.tar.gz` 安装包 |
+| Server 0.3.2 | Ubuntu 22.04 / 24.04，amd64/x86_64，systemd 249+ | 命令行、加密凭据、后台运行、可选开机自启 | `.deb` 安装包 |
 
-## 使用
+Server 版也是用来访问内网的 VPN **客户端**，不会把机器变成供其他设备接入的 VPN 服务端或共享网关。Ubuntu 22.04 目前适配的是 Server 版；桌面版使用较新的 libadwaita 控件，不能据此视为已支持 22.04。
 
-在应用菜单打开 **Link VPN**。首次使用时填写连接名称、服务器地址、账号和密码。服务器地址支持域名、IPv4、IPv6 和端口，例如 `vpn.example.com:8443`；省略端口时使用 443，也可粘贴不带路径的 HTTPS 地址。
+## 一、从源码打包
 
-1. 点击“检查证书”，通过可信渠道核对指纹后决定是否固定。
-2. 如果服务器需要旧版隧道，阅读说明后决定是否开启“允许兼容隧道”。该开关默认关闭。
-3. 点击“连接”，完成 Ubuntu 系统认证。成功后应用可以直接访问服务端授权的内网 IP。
-4. “连接检查”可填写目标主机和端口，检查 TCP 端口可达性，不执行账号登录。
-5. 点击“断开”或关闭窗口会断开连接并清理网卡、路由。重新打开应用时，Ubuntu 可能再次要求网络配置的系统授权。
-
-使用“新增连接”按钮添加其他服务器，使用连接选择器切换配置。“保存”只保存连接元数据；密码仅在连接成功后按开关设置存入系统密钥环。删除连接时也会删除其密钥环密码。
-
-每个连接、服务器和账号独立管理密钥环条目。修改现有服务器地址会清除该配置的账号、表单密码、证书信任和兼容授权，必须重新输入并确认；不同服务器不会共用信任决定。
-
-## 安全边界
-
-- 所有认证、令牌和数据隧道 TLS 连接验证当前服务器固定的 SHA-256 证书指纹及有效期。证书变化时阻止连接。首次信任并不等于经过独立身份核验。
-- HTTP 控制通道最低 TLS 1.2，禁止自动跳转。密码通过匿名管道传递，不放在命令参数、环境变量或临时文件中。
-- 密码存入 GNOME Secret Service；普通配置为 `~/.config/link-vpn/profiles.json`，文件权限 0600、目录权限 0700。配置只保存白名单元数据。
-- 固定的 PolicyKit 助手启动 systemd 动态普通用户服务。配置网卡时仅授予 CAP_NET_ADMIN，随后通过 Go 运行时协调所有线程清空有效、许可、继承和环境能力，并禁用进一步提权。
-- 网卡 `linkvpn0` 不持久化；关闭核心后网卡和附属路由随之移除。默认路由和系统 DNS 保留不变，不设置全局代理。
-- 连接期间固定服务器解析所得的地址，路由过滤保护服务器和本机接口地址，避免将控制连接导入隧道。不保存上游原始连接日志、流量抓包或 TLS 密钥日志。
-
-部分服务器需要 TLS 1.1 / RC4 兼容模式。客户端无法消除该协议自身的加密风险，建议使用 SSH、HTTPS 或启用 TLS 的数据库连接。软件尚未经过独立安全审计，也不能保护已被恶意程序控制的桌面账号或已解锁的密钥环。
-
-当前内网流量只支持 IPv4。不自动接管 DNS；如需内网域名，应取得对应 DNS 配置后另行配置。协议兼容性取决于服务器版本和认证策略，新增服务器需要实际验证。
-
-## 安装与源码
-
-依赖 Ubuntu 软件源提供的 Python 3、GTK 4、libadwaita、Secret Service、PolicyKit、systemd 和 iproute2。发布包包含已构建核心和校验清单，可运行：
+以下命令均在仓库根目录执行。打包需要 **Go 1.26 或更新版本、Python 3.10+**；Server 的 `.deb` 构建还需要 `dpkg-deb`（Ubuntu 通常已提供）。目标机器使用预编译安装包时不需要 Go。当前验证使用 Go 1.27.3。
 
 ```bash
+go version
+python3 --version
+```
+
+Ubuntu 软件源中的默认 Go 版本可能不满足要求，请先安装符合版本要求的 Go 并加入 `PATH`。如果 Go 没在 `PATH` 中，两个打包脚本均支持 `--go /path/to/go`。构建时需要能够下载 `core/go.mod` 中的依赖。
+
+### 桌面客户端打包
+
+```bash
+python3 packaging/build_desktop.py --output dist/desktop
+```
+
+生成以下文件：
+
+```text
+dist/desktop/
+├── link-vpn-desktop_0.2.0_ubuntu24.04_amd64.tar.gz
+├── link-vpn-desktop-0.2.0-source.tar.gz
+└── SHA256SUMS
+```
+
+第一个是可安装的桌面分发包，内含已编译的核心、界面、权限助手、安装脚本及 `manifest.json`，接收者无需自行编译。第二个是完整对应源码，包含核心、界面、打包脚本及许可证；分发时应同时提供。桌面版目前使用压缩包安装，未提供桌面 `.deb`、AppImage 或 Snap。
+
+脚本在临时目录使用 `CGO_ENABLED=0` 构建 linux/amd64 核心，复制明确列出的发布文件，并调用 `make_manifest.py` 为实际载荷生成 SHA-256 清单；不会改写工作目录中原有的 `bin/link-core` 或 `manifest.json`，也不会安装或启动 VPN。不要将整个工作目录直接压缩，以免带入配置、密钥、日志或构建缓存。
+
+### Server 客户端打包
+
+```bash
+python3 packaging/build_server.py --output dist/server
+```
+
+生成以下文件，同一个 `.deb` 用于 Ubuntu Server 22.04 和 24.04：
+
+```text
+dist/server/
+├── link-vpn-server_0.3.2_amd64.deb
+├── link-vpn-0.3.2-source.tar.gz
+└── SHA256SUMS
+```
+
+两个脚本只负责构建和打包，不代替下文的测试。发布文件均不应包含账号、密码、个人连接配置、主密钥或日志。
+
+### 校验发布文件
+
+在对应输出目录执行。以下命令假定安装包、源码包和 `SHA256SUMS` 都在同一目录：
+
+```bash
+cd dist/desktop
+sha256sum -c SHA256SUMS
+```
+
+Server 包在 `dist/server` 中执行同样的校验。`SHA256SUMS` 和桌面安装清单用于检测内容变化，不是发布者数字签名；应从可信渠道取得安装包及校验文件。
+
+## 二、桌面客户端安装与使用
+
+### 安装依赖与安装包
+
+在 Ubuntu 24.04 图形桌面上安装运行依赖：
+
+```bash
+sudo apt update
+sudo apt install python3 python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 \
+  gir1.2-secret-1 gnome-keyring pkexec polkitd systemd iproute2 desktop-file-utils
+```
+
+将桌面分发压缩包复制到目标机器，在该文件所在目录执行：
+
+```bash
+tar -xzf link-vpn-desktop_0.2.0_ubuntu24.04_amd64.tar.gz
+cd link-vpn-desktop-0.2.0
 python3 -I install.py
 ```
 
-安装程序校验构建文件清单，将组件安装至 `/opt/link-vpn`，注册 **Link VPN** 应用入口，并清理可识别的前一版系统组件。运行中的连接必须先断开。
+安装程序会弹出 Ubuntu 管理员认证，校验载荷后安装到 `/opt/link-vpn`，注册 **Link VPN** 应用入口。更新前先断开当前连接；重新运行新版安装程序即可，用户连接配置和系统密钥环密码保留。安装包内的 README、界面或核心如果被修改，需要重新生成清单，不能沿用旧 `manifest.json`。
 
-目录：`ui/` 是界面及配置存储；`core/` 保留协议源代码，实际使用 `cmd/link-core` 入口；`system/` 是权限助手；`tests/` 是配置与原生界面回归测试。Git 仓库只保存源码，不提交 `bin/link-core`、生成的 `manifest.json`、个人连接配置或日志。
+从应用菜单打开 **Link VPN**，或以普通桌面用户运行：
 
-从 Git 仓库安装时，先构建核心并生成校验清单，再运行安装程序。本版使用 Go 1.27.3 构建，模块要求 Go 1.26 或更新版本。在仓库根目录运行：
+```bash
+python3 -I /opt/link-vpn/ui/app.py
+```
+
+### 首次连接
+
+1. 填写连接名称、服务器地址、账号和密码。地址可以是 `vpn.example.com:8443`，也可以是没有路径的 `https://vpn.example.com:8443`；省略端口时使用 443，支持域名、IPv4 和 IPv6。
+2. 点击“检查证书”，通过可信渠道向服务器管理员核对 SHA-256 指纹，再决定是否固定。
+3. 如果提示需要旧版隧道，阅读风险说明后决定是否打开“允许兼容隧道”；默认关闭。
+4. 点击“连接”，在系统弹窗输入 Ubuntu 系统密码，授权创建网卡和路由。这里的系统认证与 VPN 账号密码不同。
+5. 连接后，SSH、数据库和浏览器可直接访问服务端授权的内网 IPv4 地址，不需要额外配置 SOCKS 或 HTTP 代理。“连接检查”只检查自定义目标 TCP 端口是否可达，不进行 SSH 或数据库登录。
+
+“新增连接”可保存其他服务器；同一时间只能激活一条连接。“保存”只保存连接元数据；密码仅在连接成功后按开关设置存入系统密钥环。不同连接、服务器和账号独立管理密码与信任；修改服务器地址会清除原账号、表单密码、指纹和兼容授权。
+
+点击“断开”或关闭窗口会退出核心并清理临时网卡、路由。桌面版暂不提供自动重连、关闭窗口后驻留或开机自连，这些需求应使用 Server 版。
+
+### 可选：直接从源码安装桌面版
+
+已安装上述桌面依赖和 Go 后，可以不生成分发压缩包，直接在仓库根目录执行：
 
 ```bash
 mkdir -p bin
-go -C core test -race ./internal/certpin ./client/easyconnect ./cmd/link-core
-CGO_ENABLED=0 go -C core build -trimpath -ldflags='-s -w' -o ../bin/link-core ./cmd/link-core
-python3 -B -m unittest discover -s tests -v
+CGO_ENABLED=0 go -C core build -trimpath -buildvcs=false -ldflags='-s -w' -o ../bin/link-core ./cmd/link-core
 python3 make_manifest.py
 python3 -I install.py
 ```
 
-必须使用纯 Go 构建（`CGO_ENABLED=0`），以支持跨线程权限释放。测试使用本机图形会话运行原生 GTK 控件，测试账号均为合成数据。
+必须保留 `CGO_ENABLED=0`，以支持所有 OS 线程释放网络管理权限。不要使用仓库中遗留的旧二进制配合新清单发布。
+
+## 三、Server 客户端安装与使用
+
+详细运维说明见 [SERVER.md](SERVER.md)。不需要桌面、GTK、图形密钥环、Docker 或持续保持 SSH 登录。
+
+### 安装、输入账号密码与启动
+
+在 `.deb` 所在目录执行：
+
+```bash
+sudo apt install ./link-vpn-server_0.3.2_amd64.deb
+sudo link-vpn-server configure
+```
+
+`apt` 会安装 Python 3.10+、`python3-cryptography`、systemd 249+ 和 iproute2 等运行依赖。安装不会自动连接。
+
+`configure` 只能在交互式终端运行，依次提示：
+
+1. **服务器地址**：如 `https://vpn.example.com:8443`，也支持不带协议的地址。
+2. **完整 SHA-256 指纹**：程序先展示当前网络探测结果，需通过可信渠道独立核对后输入。留空或不匹配会取消，不会继续询问密码。
+3. **兼容授权**：只有服务器需要 TLS 1.1 / RC4 时才询问；接受风险后输入完整的 `ALLOW-LEGACY`，其他输入取消。
+4. **VPN 账号**。
+5. **VPN 密码两遍**：输入时不显示字符或星号，输入完成后按回车。
+
+`sudo` 最先询问的是本机系统用户密码，随后提示的才是 VPN 账号密码。密码不要放在命令参数、环境变量或脚本里。配置成功只表示加密文件已保存；VPN 账号是否有效，要在启动时由服务器验证。
+
+```bash
+sudo link-vpn-server start
+link-vpn-server status
+```
+
+`start` 成功返回表示隧道与路由初始化完成；服务状态应为 `active (running)`。首次连接仍应检查实际所需内网地址和端口是否可达。SSH、数据库等应用直接访问内网，无需设置代理。
+
+### 后台运行、开机自启与日志
+
+```bash
+# 立即连接并启用开机自启；退出 SSH 后继续运行
+sudo link-vpn-server enable
+
+# 状态、最近日志、持续跟踪日志
+link-vpn-server status
+sudo link-vpn-server logs
+sudo link-vpn-server logs --follow
+
+# 重新连接
+sudo link-vpn-server restart
+
+# 仅断开；若已启用自启，下次开机仍会连接
+sudo link-vpn-server stop
+
+# 关闭开机自启并立即断开
+sudo link-vpn-server disable
+```
+
+也可以直接用 `systemctl` / `journalctl` 管理 `link-vpn-server.service`。暂时性断线按 30 秒间隔重试，15 分钟内最多启动 3 次；错误密码、证书变化或过期、配置错误、未允许兼容隧道等永久性错误不会自动重试，以避免反复提交凭据或静默接受新证书。修复原因后用 `start` 或 `restart` 手动恢复。
+
+修改地址、账号、密码或证书前，先 `sudo link-vpn-server stop`，再执行 `configure` 和 `start`。
+
+### 升级与卸载
+
+从 0.3.1 升级到 0.3.2，**无需重新配置账号密码或证书**：
+
+```bash
+sudo apt install ./link-vpn-server_0.3.2_amd64.deb
+sudo link-vpn-server restart
+```
+
+安装更新不会自动中断现有连接；`restart` 才会切换到新核心。从 0.3.0 升级时凭据格式改变，需在可断线时执行 `stop`、`configure`、`start`，不能直接沿用旧密文。
+
+卸载使用 `sudo apt remove link-vpn-server`，会停止并禁用后台服务。remove / purge 均保留 `/etc/link-vpn-server` 中的加密配置和主密钥，避免误删；彻底清除凭据需由管理员另行处理该目录。
+
+### 常见提示与排错
+
+- **APT 提示 `_apt` 无法访问本地 `.deb`，已改用 root 下载**：若前面显示“正在设置 link-vpn-server”并成功结束，说明已安装完成。这是本地文件访问提示，不需要重装或放宽整个家目录的权限。
+- **0.3.1 的 `Unit link-vpn-server.service not loaded`**：启动器在首次调用实际 start 之前，将清除失败状态的错误当作致命错误。升级到 0.3.2 已修复，不需要重新配置账号密码。旧版可临时直接执行以下命令绕过启动器；如果直接启动仍失败，应查看真实服务日志。
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl start link-vpn-server.service
+sudo systemctl status link-vpn-server.service --no-pager --full
+sudo journalctl -u link-vpn-server.service -n 50 --no-pager
+```
+
+- **能访问内网 IP，不能访问内网域名**：本客户端保留系统 DNS，不自动接管内网 DNS，需要取得正确的内网 DNS 配置后另行配置。
+- **已有 `linkvpn0` / 已有 VPN 连接**：先断开本机另一个 Link VPN 连接，包括桌面版和 Server 版；不要手动删除其他进程正在使用的网卡。
+- **证书变化或认证失败**：根据日志处理证书、账号或网络问题后再重试，不要反复重输密码或跳过指纹核验。`active` 只表示完成过初始化，目标服务仍可能受访问权限、路由冲突或服务状态影响。
+
+## 四、连接数量、网络与安全边界
+
+- 同一台机器只运行一条 Link VPN 隧道，桌面版和 Server 版共用 `linkvpn0`。桌面可以保存多个配置，但同一时间只连接其中一个。
+- 一条隧道可同时承载多个 SSH、数据库和网页连接；客户端不额外设置这些应用连接的数量上限，实际容量取决于系统资源、带宽和服务端策略。同一 VPN 账号能否在多台机器同时登录，由 VPN 服务端决定。
+- 当前内网数据只支持 IPv4，使用服务端授权路由；默认路由、系统 DNS 保留不变，不设置全局代理，也不添加 IP 转发或 NAT。远程服务器首次接入后应检查管理连接；与现有网络冲突的内网路由需要结合实际环境处理。
+- 认证、令牌及隧道的 TLS 连接核验固定的 SHA-256 指纹和证书有效期；HTTP 控制通道最低 TLS 1.2，禁止自动跳转。首次探测到的指纹不等于已独立核验服务器身份。
+- 桌面密码存入 Secret Service，普通配置位于 `~/.config/link-vpn/profiles.json`，文件 0600、目录 0700，只保存白名单元数据。
+- Server 的 `/etc/link-vpn-server/connection.cred` 使用 AES-256-GCM 加密，随机 256 位主密钥为同目录下的 `master.key`；两个文件 0600、目录 0700，均归 root 所有。systemd `LoadCredential` 将二者交给动态普通用户核心，在内存中解密。篡改、错误密钥和不受支持的格式会被拒绝，不回退明文。
+- 密文与主密钥同存本机，拿到二者即可解密；不提供 TPM 或硬件绑定，不能防护 root 失陷或完整磁盘/备份泄露。运行时密码存在内存中。迁移机器应重新配置，或由管理员安全处理两份文件；不要只备份密文后丢失密钥。
+- 核心以动态普通用户运行；配置网卡时仅授予 CAP_NET_ADMIN，随后在所有线程清空有效、许可、继承和环境能力，并阻止进一步提权。停止时关闭非持久网卡并清理附属路由。日志不输出密码、认证令牌或上游原始日志。
+
+部分服务器仅支持 TLS 1.1 / RC4 隧道，需要显式允许，其协议风险仍然存在；内网应用应使用 SSH、HTTPS 或启用 TLS 的数据库连接。软件尚未经过独立安全审计，兼容性也取决于具体服务器版本和认证策略。
+
+## 五、开发验证与目录
+
+发布前按改动范围执行检查。下面的完整 Python 套件需要上述 GTK / Secret 依赖、`python3-cryptography` 及可用的图形会话；测试环境可用 `sudo apt install python3-cryptography` 补充加密依赖。不要在纯 Server 环境直接运行全部 GTK 测试。
+
+```bash
+go -C core test -race ./internal/certpin ./client/easyconnect ./cmd/link-core
+go -C core vet ./cmd/link-core
+python3 -B -m unittest discover -s tests -v
+git diff --check
+```
+
+只检查无界面 Server 逻辑时：
+
+```bash
+python3 -B -m unittest discover -s tests -p test_server.py -v
+```
+
+普通用户运行时会跳过需要 root 所有权的凭据测试。在允许用户命名空间的 Linux 上，可用以下方式运行文件权限、Python / Go 加密互通和跨线程权限释放测试，不需要宿主机 root：
+
+```bash
+mkdir -p build
+CGO_ENABLED=0 go -C core test -c -o "$PWD/build/link-core.test" ./cmd/link-core
+LINK_VPN_CORE_TEST_BINARY="$PWD/build/link-core.test" unshare -Ur python3 -B -m unittest discover -s tests -p test_server.py -v
+LINK_CAP_TEST=1 unshare -Ur ./build/link-core.test -test.run=TestDropCapabilitiesAllThreads -test.v
+```
+
+可选的真实 systemd 首次启动测试需要运行中的**用户** systemd 管理器；它只创建并清理临时测试单元，不启动 VPN、不使用系统服务或真实凭据：
+
+```bash
+LINK_VPN_SYSTEMD_USER_TEST=1 python3 -B -m unittest discover -s tests -p test_server_systemd.py -v
+```
+
+实际完成的测试及尚未验证的环境见 [VALIDATION.md](VALIDATION.md)。静态校验、容器安装和单元测试不能替代目标服务器的实际 VPN 连接与重启验证。
+
+| 路径 | 内容 |
+| --- | --- |
+| `ui/` | GTK 桌面界面、连接配置、密钥环管理 |
+| `core/` | 保留上游协议源码与版权，实际入口为 `cmd/link-core` |
+| `system/` | 桌面版固定命令权限助手及 PolicyKit 配置 |
+| `server/` | 无界面命令行与 systemd 服务 |
+| `packaging/build_desktop.py` | 桌面安装压缩包、完整对应源码和校验文件 |
+| `packaging/build_server.py` | Server `.deb`、完整对应源码和校验文件 |
+| `make_manifest.py`、`install.py` | 桌面载荷校验清单与安装程序 |
+| `tests/` | 配置、GTK、Server 凭据及首次启动回归测试 |
+| `SERVER.md`、`VALIDATION.md` | 服务器运维细节与实际测试范围 |
+
+Git 仓库只保存源码，不提交生成的 `bin/link-core`、`manifest.json`、`dist/`、安装包、个人配置、密钥或日志。源码沿用 AGPL-3.0，发布、修改及提供网络服务时应遵守相应源码和授权义务。

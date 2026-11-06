@@ -1,0 +1,84 @@
+# Link VPN Server 0.3.2
+
+适用于 **Ubuntu Server 22.04 / 24.04、amd64/x86_64、Python 3.10+、systemd 249+**。这是在服务器上运行的 VPN 客户端，用来访问获得授权的内网；不会把这台机器变成供其他设备接入的 VPN 服务端或共享网关。
+
+不需要桌面、GTK、密钥环会话、Docker 或持续保持 SSH 登录。当前支持账号密码认证、固定服务器证书、IPv4 内网路由、systemd 后台运行和可选开机自启。其他协议和短信、扫码认证暂不支持。每台机器仍限一条隧道，桌面版与服务器版共用 `linkvpn0`，应先断开现有连接。
+
+## 安装
+
+将 `.deb` 复制到目标服务器，在该文件所在目录运行：
+
+```bash
+sudo apt install ./link-vpn-server_0.3.2_amd64.deb
+sudo link-vpn-server configure
+sudo link-vpn-server start
+link-vpn-server status
+```
+
+同一个安装包适用于以上两个系统，`apt` 会从 Ubuntu 软件源安装 `python3-cryptography` 等依赖。桌面图形版仍以 Ubuntu 24.04 为目标，此次适配的是无界面的 Server 版。
+
+安装不会自动连接。`configure` 在终端询问服务器地址、账号和密码；密码不回显，不应放进聊天、命令参数、环境变量或 shell 脚本。命令会先探测并展示 SHA-256 证书指纹，必须通过可信渠道向管理员核对后输入完整指纹。需要旧版隧道时，还会要求输入 `ALLOW-LEGACY`；不要为省事允许未知证书。
+
+`start` 成功返回表示隧道及路由已就绪；如果网络较慢可等待最多约 90 秒。配置阶段不提交账号密码，也不验证账号是否有效，认证在启动时进行。连接使用服务端授权路由，默认路由和系统 DNS 保留不变。通过远程 SSH 操作时，首次启动后应确认管理连接及所需内网端口仍可达；与管理网络冲突的路由需要结合实际环境处理。
+
+## 后台管理
+
+```bash
+# 开机自启，并立即连接；退出 SSH 后继续运行
+sudo link-vpn-server enable
+
+# 查看状态和最近日志
+link-vpn-server status
+sudo link-vpn-server logs
+sudo link-vpn-server logs --follow
+
+# 断开；若仍启用了开机自启，下次开机仍会连接
+sudo link-vpn-server stop
+
+# 同时关闭开机自启并断开
+sudo link-vpn-server disable
+
+# 断开后修改地址、证书或密码，再重新连接
+sudo link-vpn-server stop
+sudo link-vpn-server configure
+sudo link-vpn-server start
+```
+
+也可直接使用 `systemctl` / `journalctl` 管理 `link-vpn-server.service`。服务的 `active (running)` 表示曾完成隧道和路由初始化；目标内网服务是否可达仍取决于访问权限与服务状态。
+
+连接断开等暂时性故障将由 systemd 在 30 秒后重试，15 分钟内最多启动 3 次。错误密码、证书改变/过期、未授权兼容隧道或配置错误返回状态 78，不自动重试。修复后使用上述 `start` 或 `restart` 命令会重置启动次数限制。若因认证阶段网络错误被归类为认证失败，也需要手动重试，以避免反复提交凭据导致锁号。
+
+## 凭据与权限
+
+- `/etc/link-vpn-server/connection.cred` 保存 AES-256-GCM 加密并校验完整性的连接配置；`master.key` 是随机生成的 256 位主密钥。目录权限 0700，两个文件权限 0600，均归 root 所有。没有明文配置副本或明文密码临时文件。
+- 加密由 Ubuntu 提供的 `python3-cryptography` 实现，核心使用 Go 标准库在内存解密。版本头也纳入认证，篡改、错误密钥或旧格式会被拒绝，不回退到明文。重新配置复用主密钥并生成新随机 nonce；替换前写入失败保留原连接文件。
+- 服务启动时使用 systemd 249 支持的 `LoadCredential`，将密文和主密钥传入仅服务可访问的运行时凭据目录。不依赖 systemd 250 才加入的加密凭据接口，也不读取或修改全局 systemd host key。
+- 主密钥和密文都存储在本机；获取二者即可解密，并不绑定硬件或特定机器。不能保护 root 失陷、完整磁盘被盗或同时包含二者的泄露备份；这些场景需要磁盘/备份加密等额外保护。本版不使用 TPM。密码在连接时存在内存中，文件权限不能替代进程隔离。
+- 核心以 systemd 动态普通用户运行；配置网卡时仅授予 CAP_NET_ADMIN，之后在所有线程清空有效、许可、继承和环境能力，并阻止进一步提权。收到停止信号时关闭隧道和临时网卡，附属路由随之清理。
+- 日志只保留客户端状态事件，不输出上游原始日志、认证令牌或密码，也不逐秒记录流量。状态事件可能包含本机分配的内网地址，日志应按系统管理员权限管理。
+
+部分服务器使用 TLS 1.1 / RC4 隧道，协议加密风险仍然存在，内网应用应使用 SSH、HTTPS 或启用 TLS 的数据库连接。证书变化必须重新核验，后台模式不会自动接受新指纹。不自动接管内网 DNS，也不增加 IP 转发或 NAT 规则。
+
+## 升级、卸载与源码
+
+安装新版 `.deb` 不会自动中断正在运行的连接。**从 0.3.1 升级到 0.3.2 无需重新配置，已有账号、密码、证书及兼容授权继续使用。** 0.3.2 修复首次启动前清除失败状态时，因单元尚未载入而中止的问题。
+
+**从 Server 0.3.0 升级到 0.3.1 或更新版本时凭据格式改变**，需在可断线时重新配置一次：
+
+```bash
+sudo link-vpn-server stop
+sudo link-vpn-server configure
+sudo link-vpn-server start
+```
+
+重新配置成功后才替换旧连接文件；未完成时启动会提示格式升级，不会把旧密文当作明文读取。之后的同格式升级可直接 `sudo link-vpn-server restart`。不要删除可能被其他服务使用的 systemd 主密钥。
+
+卸载使用 `sudo apt remove link-vpn-server`，会停止后台服务。移除或 purge 都保留加密配置，以免误删；不再需要时由管理员自行删除 `/etc/link-vpn-server`。
+
+构建服务器安装包和完整对应源码包：
+
+```bash
+python3 packaging/build_server.py --output dist/server
+```
+
+构建需要 Go 1.26+、Python 3.10+ 和 `dpkg-deb`；运行测试还需 `python3-cryptography`。安装包内含纯 Go 核心，目标服务器无需安装 Go。源码沿用 AGPL-3.0，第三方归属见 `THIRD_PARTY_NOTICES.md`。同时提供的 `SHA256SUMS` 用于传输后校验，不是发布者签名。
