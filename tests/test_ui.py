@@ -56,4 +56,15 @@ class ProfileInteractionTests(unittest.TestCase):
         self.assertEqual(w.profile['fingerprint'],'');self.assertFalse(w.legacy.get_active())
 
 
+    def test_connection_loss_preserves_failure_details_after_exit(self):
+        w = self.window
+        w.handle_event({'event': 'connected', 'address': '192.0.2.1', 'routes': 1, 'legacy': False})
+        w.handle_event({'event': 'error', 'code': 'connection_lost',
+                        'stage': 'vpn_send', 'reason': 'session_ended'})
+        w.connection_finished(1)
+        self.assertEqual(w.detail.get_label(), '发送 VPN 数据失败：VPN 服务器结束了当前会话。')
+        self.assertEqual(w.status.get_label(), '连接未完成')
+        self.assertEqual(w.connect_button.get_label(), '连接')
+
+
 if __name__=='__main__':unittest.main()

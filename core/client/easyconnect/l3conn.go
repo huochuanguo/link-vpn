@@ -2,94 +2,132 @@ package easyconnect
 
 import (
 	"io"
+	"net"
 	"sync"
 
 	"github.com/mythologyli/zju-connect/log"
+	"github.com/refraction-networking/utls"
 )
+
+const maxL3Reopens = 5
 
 type L3Conn struct {
 	easyConnectClient *Client
 
-	sendConn     io.WriteCloser
-	sendLock     sync.Mutex
-	sendErrCount int
+	// I/O is serialized per direction. The separate state lock allows Close
+	// to interrupt a blocked read or write without waiting for its I/O lock.
+	stateMu sync.Mutex
+	closed  bool
 
-	recvConn     io.ReadCloser
-	recvLock     sync.Mutex
-	recvErrCount int
+	sendConn    io.ReadWriteCloser
+	sendLock    sync.Mutex
+	sendReopens int
+
+	recvConn    io.ReadWriteCloser
+	recvLock    sync.Mutex
+	recvReopens int
 }
 
-// try best to read, if return err!=nil, please panic
-func (c *L3Conn) Read(p []byte) (n int, err error) {
+func (c *L3Conn) stream(slot *io.ReadWriteCloser) io.ReadWriteCloser {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	return *slot
+}
+
+func (c *L3Conn) reopen(slot *io.ReadWriteCloser, open func() (*tls.UConn, error)) (io.ReadWriteCloser, error) {
+	c.stateMu.Lock()
+	if c.closed {
+		c.stateMu.Unlock()
+		return nil, net.ErrClosed
+	}
+	old := *slot
+	*slot = nil
+	c.stateMu.Unlock()
+	_ = old.Close()
+
+	next, err := open()
+	if err != nil {
+		// A nil *tls.UConn assigned to an interface would still compare
+		// non-nil and panic when Close invokes a method on it.
+		return nil, err
+	}
+	c.stateMu.Lock()
+	if c.closed {
+		c.stateMu.Unlock()
+		_ = next.Close()
+		return nil, net.ErrClosed
+	}
+	*slot = next
+	c.stateMu.Unlock()
+	return next, nil
+}
+
+func (c *L3Conn) Read(p []byte) (int, error) {
 	c.recvLock.Lock()
 	defer c.recvLock.Unlock()
-	for n, err = c.recvConn.Read(p); err != nil && c.recvErrCount < 5; {
-
+	stream := c.stream(&c.recvConn)
+	if stream == nil {
+		return 0, net.ErrClosed
+	}
+	for {
+		n, err := stream.Read(p)
+		if err == nil || n != 0 || c.recvReopens >= maxL3Reopens {
+			return n, err
+		}
 		log.Printf("Error occurred while receiving, retrying: %v", err)
-
-		// Do handshake again and create a new recvConn
-		_ = c.recvConn.Close()
-		c.recvConn, err = c.easyConnectClient.RecvConn()
+		c.recvReopens++
+		stream, err = c.reopen(&c.recvConn, c.easyConnectClient.RecvConn)
 		if err != nil {
 			return 0, err
 		}
-		c.recvErrCount++
-		if c.recvErrCount >= 5 {
-			return 0, err
-		}
 	}
-	return
 }
 
-// try best to write, if return err!=nil, please panic
-func (c *L3Conn) Write(p []byte) (n int, err error) {
+func (c *L3Conn) Write(p []byte) (int, error) {
 	c.sendLock.Lock()
 	defer c.sendLock.Unlock()
-	for n, err = c.sendConn.Write(p); err != nil && c.sendErrCount < 5; {
+	stream := c.stream(&c.sendConn)
+	if stream == nil {
+		return 0, net.ErrClosed
+	}
+	for {
+		n, err := stream.Write(p)
+		if err == nil || n != 0 || c.sendReopens >= maxL3Reopens {
+			return n, err
+		}
 		log.Printf("Error occurred while sending, retrying: %v", err)
-
-		// Do handshake again and create a new sendConn
-		_ = c.sendConn.Close()
-		c.sendConn, err = c.easyConnectClient.SendConn()
+		c.sendReopens++
+		stream, err = c.reopen(&c.sendConn, c.easyConnectClient.SendConn)
 		if err != nil {
 			return 0, err
 		}
-		c.sendErrCount++
-		if c.sendErrCount >= 5 {
-			return 0, err
-		}
 	}
-	return
 }
 
 func (c *L3Conn) Close() error {
-	if c.sendConn != nil {
-		_ = c.sendConn.Close()
+	c.stateMu.Lock()
+	c.closed = true
+	send, recv := c.sendConn, c.recvConn
+	c.sendConn, c.recvConn = nil, nil
+	c.stateMu.Unlock()
+	if send != nil {
+		_ = send.Close()
 	}
-	if c.recvConn != nil {
-		_ = c.recvConn.Close()
+	if recv != nil {
+		_ = recv.Close()
 	}
 	return nil
 }
 
 func (c *Client) NewL3Conn() (io.ReadWriteCloser, error) {
-	conn := &L3Conn{
-		easyConnectClient: c,
-		sendErrCount:      0,
-		recvErrCount:      0,
-	}
-
-	var err error
-	conn.sendConn, err = c.SendConn()
+	send, err := c.SendConn()
 	if err != nil {
-		log.Printf("Error occurred while creating sendConn: %v", err)
 		return nil, err
 	}
-
-	conn.recvConn, err = c.RecvConn()
+	recv, err := c.RecvConn()
 	if err != nil {
-		log.Printf("Error occurred while creating recvConn: %v", err)
+		_ = send.Close()
 		return nil, err
 	}
-	return conn, nil
+	return &L3Conn{easyConnectClient: c, sendConn: send, recvConn: recv}, nil
 }

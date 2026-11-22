@@ -27,6 +27,7 @@ import (
 
 	ec "github.com/mythologyli/zju-connect/client/easyconnect"
 	"github.com/mythologyli/zju-connect/internal/certpin"
+	"github.com/mythologyli/zju-connect/internal/ipresource"
 	"golang.org/x/sys/unix"
 )
 
@@ -273,6 +274,24 @@ func routeAllowed(cidr string, protected []net.IP) bool {
 	return true
 }
 
+// Keep diagnostics useful without forwarding raw TLS or protocol errors,
+// which can contain server details or session data.
+func dataFailureReason(err error) string {
+	switch {
+	case errors.Is(err, ec.ErrSangforShutdown):
+		return "session_ended"
+	case errors.Is(err, ec.ErrSangforReconnectLater):
+		return "reconnect_later"
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "stream_ended"
+	}
+	var networkError net.Error
+	if errors.As(err, &networkError) && networkError.Timeout() {
+		return "timeout"
+	}
+	return "io_failed"
+}
+
 func run(reader *bufio.Reader) error {
 	req, err := readRequest(reader)
 	if err != nil {
@@ -398,6 +417,12 @@ func runRequest(req Request, reader *bufio.Reader) error {
 	if err != nil {
 		return err
 	}
+	resources, err := c.IPResources()
+	if err != nil || len(resources) == 0 {
+		emit("error", map[string]any{"code": "no_routes"})
+		return errors.New("no authorized IPv4 resources")
+	}
+	resourceIndex := ipresource.New(resources)
 	prefixes, err := c.IPSet()
 	if err != nil {
 		return err
@@ -443,24 +468,27 @@ func runRequest(req Request, reader *bufio.Reader) error {
 	}
 	dns, _ := c.DNSServer()
 	emit("connected", map[string]any{"address": address.String(), "routes": count, "skipped_routes": skipped, "interface": interfaceName, "legacy": !modern, "dns_available": dns != "", "capabilities": "dropped", "uid": os.Geteuid()})
-	var sent, received atomic.Uint64
-	failures := make(chan error, 2)
+	var sent, received, filtered atomic.Uint64
+	type dataFailure struct{ stage, reason string }
+	failures := make(chan dataFailure, 2)
 	go func() {
 		buffer := make([]byte, 65535)
 		for {
 			n, err := tun.Read(buffer)
 			if err != nil {
-				failures <- err
+				failures <- dataFailure{"interface_read", dataFailureReason(err)}
 				return
 			}
-			if n < 20 || buffer[0]>>4 != 4 || !net.IP(buffer[12:16]).Equal(address) {
-				continue
-			}
-			if _, err := conn.Write(buffer[:n]); err != nil {
-				failures <- err
+			forwarded, err := sendIPv4Packet(conn, buffer[:n], address, resourceIndex)
+			if err != nil {
+				failures <- dataFailure{"vpn_send", dataFailureReason(err)}
 				return
 			}
-			sent.Add(uint64(n))
+			if forwarded {
+				sent.Add(uint64(n))
+			} else {
+				filtered.Add(1)
+			}
 		}
 	}()
 	go func() {
@@ -468,22 +496,22 @@ func runRequest(req Request, reader *bufio.Reader) error {
 		for {
 			header := make([]byte, 20)
 			if _, err := io.ReadFull(source, header); err != nil {
-				failures <- err
+				failures <- dataFailure{"vpn_receive", dataFailureReason(err)}
 				return
 			}
 			length := int(binary.BigEndian.Uint16(header[2:4]))
 			if header[0]>>4 != 4 || length < 20 || length < int(header[0]&15)*4 {
-				failures <- errors.New("invalid packet")
+				failures <- dataFailure{"vpn_receive", "invalid_packet"}
 				return
 			}
 			packet := make([]byte, length)
 			copy(packet, header)
 			if _, err := io.ReadFull(source, packet[20:]); err != nil {
-				failures <- err
+				failures <- dataFailure{"vpn_receive", dataFailureReason(err)}
 				return
 			}
 			if _, err := tun.Write(packet); err != nil {
-				failures <- err
+				failures <- dataFailure{"interface_write", dataFailureReason(err)}
 				return
 			}
 			received.Add(uint64(length))
@@ -495,11 +523,14 @@ func runRequest(req Request, reader *bufio.Reader) error {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-failures:
-			emit("error", map[string]any{"code": "connection_lost"})
+		case failure := <-failures:
+			if ctx.Err() != nil {
+				return nil
+			}
+			emit("error", map[string]any{"code": "connection_lost", "stage": failure.stage, "reason": failure.reason, "filtered_packets": filtered.Load()})
 			return errors.New("connection lost")
 		case <-ticker.C:
-			emit("traffic", map[string]any{"sent": sent.Load(), "received": received.Load()})
+			emit("traffic", map[string]any{"sent": sent.Load(), "received": received.Load(), "filtered_packets": filtered.Load()})
 		}
 	}
 }

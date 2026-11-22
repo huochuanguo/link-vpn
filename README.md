@@ -4,7 +4,7 @@ Link VPN 是独立的 VPN 客户端，服务器地址由用户填写，不内置
 
 | 版本 | 适用环境 | 使用方式 | 分发格式 |
 | --- | --- | --- | --- |
-| Desktop 0.2.0 | Ubuntu 24.04，amd64/x86_64，图形桌面 | GTK 界面、系统密钥环；关闭窗口即断开 | 带已编译核心的 `.tar.gz` 安装包 |
+| Desktop 0.2.2 | Ubuntu 24.04，amd64/x86_64，图形桌面 | GTK 界面、系统密钥环；关闭窗口即断开 | 带已编译核心的 `.tar.gz` 安装包 |
 | Server 0.3.2 | Ubuntu 22.04 / 24.04，amd64/x86_64，systemd 249+ | 命令行、加密凭据、后台运行、可选开机自启 | `.deb` 安装包 |
 
 Server 版也是用来访问内网的 VPN **客户端**，不会把机器变成供其他设备接入的 VPN 服务端或共享网关。Ubuntu 22.04 目前适配的是 Server 版；桌面版使用较新的 libadwaita 控件，不能据此视为已支持 22.04。
@@ -30,8 +30,8 @@ python3 packaging/build_desktop.py --output dist/desktop
 
 ```text
 dist/desktop/
-├── link-vpn-desktop_0.2.0_ubuntu24.04_amd64.tar.gz
-├── link-vpn-desktop-0.2.0-source.tar.gz
+├── link-vpn-desktop_0.2.2_ubuntu24.04_amd64.tar.gz
+├── link-vpn-desktop-0.2.2-source.tar.gz
 └── SHA256SUMS
 ```
 
@@ -82,8 +82,8 @@ sudo apt install python3 python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 \
 将桌面分发压缩包复制到目标机器，在该文件所在目录执行：
 
 ```bash
-tar -xzf link-vpn-desktop_0.2.0_ubuntu24.04_amd64.tar.gz
-cd link-vpn-desktop-0.2.0
+tar -xzf link-vpn-desktop_0.2.2_ubuntu24.04_amd64.tar.gz
+cd link-vpn-desktop-0.2.2
 python3 -I install.py
 ```
 
@@ -104,6 +104,8 @@ python3 -I /opt/link-vpn/ui/app.py
 5. 连接后，SSH、数据库和浏览器可直接访问服务端授权的内网 IPv4 地址，不需要额外配置 SOCKS 或 HTTP 代理。“连接检查”只检查自定义目标 TCP 端口是否可达，不进行 SSH 或数据库登录。
 
 “新增连接”可保存其他服务器；同一时间只能激活一条连接。“保存”只保存连接元数据；密码仅在连接成功后按开关设置存入系统密钥环。不同连接、服务器和账号独立管理密码与信任；修改服务器地址会清除原账号、表单密码、指纹和兼容授权。
+
+桌面版 0.2.2 会在发送前核对网关下发的目标 IP、协议和端口，避免把不匹配的流量送进隧道。0.2.1 修复了数据通道重建失败后清理连接触发的异常退出。如果仍断开，界面会显示发生错误的阶段和原因类别，便于区分服务器会话结束、超时和网卡读写失败。升级保留原有连接配置和密码。
 
 点击“断开”或关闭窗口会退出核心并清理临时网卡、路由。桌面版暂不提供自动重连、关闭窗口后驻留或开机自连，这些需求应使用 Server 版。
 
@@ -210,7 +212,7 @@ sudo journalctl -u link-vpn-server.service -n 50 --no-pager
 
 - 同一台机器只运行一条 Link VPN 隧道，桌面版和 Server 版共用 `linkvpn0`。桌面可以保存多个配置，但同一时间只连接其中一个。
 - 一条隧道可同时承载多个 SSH、数据库和网页连接；客户端不额外设置这些应用连接的数量上限，实际容量取决于系统资源、带宽和服务端策略。同一 VPN 账号能否在多台机器同时登录，由 VPN 服务端决定。
-- 当前内网数据只支持 IPv4，使用服务端授权路由；默认路由、系统 DNS 保留不变，不设置全局代理，也不添加 IP 转发或 NAT。远程服务器首次接入后应检查管理连接；与现有网络冲突的内网路由需要结合实际环境处理。
+- 当前内网数据只支持 IPv4，使用服务端授权路由。隧道只发送匹配网关资源规则的 TCP、UDP 和 ICMP，不转发 IPv4 分片；默认路由、系统 DNS 保留不变，不设置全局代理，也不添加 IP 转发或 NAT。远程服务器首次接入后应检查管理连接；与现有网络冲突的内网路由需要结合实际环境处理。
 - 认证、令牌及隧道的 TLS 连接核验固定的 SHA-256 指纹和证书有效期；HTTP 控制通道最低 TLS 1.2，禁止自动跳转。首次探测到的指纹不等于已独立核验服务器身份。
 - 桌面密码存入 Secret Service，普通配置位于 `~/.config/link-vpn/profiles.json`，文件 0600、目录 0700，只保存白名单元数据。
 - Server 的 `/etc/link-vpn-server/connection.cred` 使用 AES-256-GCM 加密，随机 256 位主密钥为同目录下的 `master.key`；两个文件 0600、目录 0700，均归 root 所有。systemd `LoadCredential` 将二者交给动态普通用户核心，在内存中解密。篡改、错误密钥和不受支持的格式会被拒绝，不回退明文。

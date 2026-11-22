@@ -40,6 +40,20 @@ ERRORS = {
     'internal_error': '连接组件异常退出，虚拟网卡会随进程关闭。',
 }
 
+DATA_STAGES = {
+    'interface_read': '读取虚拟网卡',
+    'interface_write': '写入虚拟网卡',
+    'vpn_send': '发送 VPN 数据',
+    'vpn_receive': '接收 VPN 数据',
+}
+DATA_FAILURES = {
+    'session_ended': 'VPN 服务器结束了当前会话。',
+    'reconnect_later': 'VPN 服务器要求稍后重连。',
+    'stream_ended': '数据通道已关闭。',
+    'timeout': '数据通道超时。',
+    'invalid_packet': '收到无法识别的数据包。',
+}
+
 
 def background(fn):
     threading.Thread(target=fn, daemon=True).start()
@@ -503,10 +517,19 @@ class Window(Adw.ApplicationWindow):
             background(save)
         elif kind == 'traffic':
             elapsed = int(time.monotonic() - self.connected_at) if self.connected_at else 0
-            self.traffic.set_label(f"{elapsed // 60:02d}:{elapsed % 60:02d} · 已发送 {human_bytes(event['sent'])} · 已接收 {human_bytes(event['received'])}")
+            traffic = f"{elapsed // 60:02d}:{elapsed % 60:02d} · 已发送 {human_bytes(event['sent'])} · 已接收 {human_bytes(event['received'])}"
+            if event.get('filtered_packets'):
+                traffic += f" · 已过滤 {event['filtered_packets']} 个数据包"
+            self.traffic.set_label(traffic)
         elif kind == 'error':
             self.last_error = True
-            self.detail.set_label(ERRORS.get(event.get('code'), '连接未完成，请检查网络后重试。'))
+            code = event.get('code')
+            detail = ERRORS.get(code, '连接未完成，请检查网络后重试。')
+            if code == 'connection_lost':
+                stage = DATA_STAGES.get(event.get('stage'))
+                if stage:
+                    detail = f'{stage}失败：' + DATA_FAILURES.get(event.get('reason'), '数据通道发生 I/O 错误。')
+            self.detail.set_label(detail)
 
     def disconnect(self):
         if not self.process:
@@ -574,7 +597,7 @@ class Window(Adw.ApplicationWindow):
         return False
 
     def about(self, _button):
-        dialog = Adw.MessageDialog(transient_for=self, heading='Link VPN 0.2', body='Ubuntu VPN 客户端\n\n支持多个服务器配置、账号密码登录、内网直连和连接检查。\n\n密码由系统密钥环管理；服务器证书逐次验证；网络权限在配置完成后释放。\n\n兼容模式的加密限制由服务器决定。本软件尚未经过独立安全审计。\n\n许可证：AGPL-3.0。授权与来源说明见随附文档。')
+        dialog = Adw.MessageDialog(transient_for=self, heading='Link VPN 0.2.2', body='Ubuntu VPN 客户端\n\n支持多个服务器配置、账号密码登录、内网直连和连接检查。\n\n密码由系统密钥环管理；服务器证书逐次验证；网络权限在配置完成后释放。\n\n兼容模式的加密限制由服务器决定。本软件尚未经过独立安全审计。\n\n许可证：AGPL-3.0。授权与来源说明见随附文档。')
         dialog.add_response('close', '关闭')
         dialog.present()
 
