@@ -23,11 +23,13 @@ type node struct {
 }
 
 type Index struct {
-	root *node
+	root      *node
+	icmpRules int
 }
 
 func New(resources []client.IPResource) *Index {
 	indexed := make([]indexedResource, 0, len(resources))
+	icmpRules := 0
 	for order, resource := range resources {
 		start, startOK := IPv4Uint32(resource.IPMin)
 		end, endOK := IPv4Uint32(resource.IPMax)
@@ -35,9 +37,29 @@ func New(resources []client.IPResource) *Index {
 			continue
 		}
 		indexed = append(indexed, indexedResource{resource: resource, start: start, end: end, order: order})
+		if resource.Protocol == "icmp" || resource.Protocol == "all" {
+			icmpRules++
+		}
 	}
 	sort.SliceStable(indexed, func(i, j int) bool { return indexed[i].start < indexed[j].start })
-	return &Index{root: build(indexed)}
+	return &Index{root: build(indexed), icmpRules: icmpRules}
+}
+
+func (i *Index) ICMPRuleCount() int {
+	return i.icmpRules
+}
+
+// LegacyEchoDestination recognizes only unicast destinations that already have
+// a valid transport resource. An explicit IPv4 ICMP policy takes precedence.
+func (i *Index) LegacyEchoDestination(destination net.IP) bool {
+	if i == nil || i.icmpRules != 0 || !destination.IsGlobalUnicast() {
+		return false
+	}
+	_, ok := i.matchResource(destination, false, func(resource client.IPResource) bool {
+		return (resource.Protocol == "tcp" || resource.Protocol == "udp") &&
+			resource.PortMin <= resource.PortMax && resource.PortMax >= 1 && resource.PortMin <= 65535
+	})
+	return ok
 }
 
 func build(resources []indexedResource) *node {
@@ -75,35 +97,41 @@ func (i *Index) MatchLastWhere(destination net.IP, protocol string, port int, ac
 }
 
 func (i *Index) match(destination net.IP, protocol string, port int, preferLast bool, accept func(client.IPResource) bool) (client.IPResource, bool) {
+	return i.matchResource(destination, preferLast, func(resource client.IPResource) bool {
+		return (resource.Protocol == protocol || resource.Protocol == "all") &&
+			(protocol == "icmp" || resource.PortMin <= port && port <= resource.PortMax) &&
+			(accept == nil || accept(resource))
+	})
+}
+
+func (i *Index) matchResource(destination net.IP, preferLast bool, accept func(client.IPResource) bool) (client.IPResource, bool) {
 	ip, ok := IPv4Uint32(destination)
 	if !ok || i == nil || i.root == nil {
 		return client.IPResource{}, false
 	}
 	var best *indexedResource
-	i.root.match(ip, protocol, port, preferLast, accept, &best)
+	i.root.match(ip, preferLast, accept, &best)
 	if best == nil {
 		return client.IPResource{}, false
 	}
 	return best.resource, true
 }
 
-func (n *node) match(ip uint32, protocol string, port int, preferLast bool, accept func(client.IPResource) bool, best **indexedResource) {
+func (n *node) match(ip uint32, preferLast bool, accept func(client.IPResource) bool, best **indexedResource) {
 	if n.maxEnd < ip {
 		return
 	}
 	if n.left != nil && n.left.maxEnd >= ip {
-		n.left.match(ip, protocol, port, preferLast, accept, best)
+		n.left.match(ip, preferLast, accept, best)
 	}
 	resource := &n.resource
 	if resource.start <= ip && ip <= resource.end &&
-		(resource.resource.Protocol == protocol || resource.resource.Protocol == "all") &&
-		(protocol == "icmp" || resource.resource.PortMin <= port && port <= resource.resource.PortMax) &&
-		(accept == nil || accept(resource.resource)) &&
+		accept(resource.resource) &&
 		(*best == nil || (!preferLast && resource.order < (*best).order) || (preferLast && resource.order > (*best).order)) {
 		*best = resource
 	}
 	if resource.start <= ip && n.right != nil && n.right.maxEnd >= ip {
-		n.right.match(ip, protocol, port, preferLast, accept, best)
+		n.right.match(ip, preferLast, accept, best)
 	}
 }
 

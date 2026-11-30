@@ -467,7 +467,8 @@ func runRequest(req Request, reader *bufio.Reader) error {
 		return err
 	}
 	dns, _ := c.DNSServer()
-	emit("connected", map[string]any{"address": address.String(), "routes": count, "skipped_routes": skipped, "interface": interfaceName, "legacy": !modern, "dns_available": dns != "", "capabilities": "dropped", "uid": os.Geteuid()})
+	icmpRules := resourceIndex.ICMPRuleCount()
+	emit("connected", map[string]any{"address": address.String(), "routes": count, "skipped_routes": skipped, "interface": interfaceName, "legacy": !modern, "dns_available": dns != "", "capabilities": "dropped", "uid": os.Geteuid(), "icmp_rules": icmpRules, "legacy_ping_compat": !modern && icmpRules == 0})
 	var sent, received, filtered atomic.Uint64
 	type dataFailure struct{ stage, reason string }
 	failures := make(chan dataFailure, 2)
@@ -479,7 +480,7 @@ func runRequest(req Request, reader *bufio.Reader) error {
 				failures <- dataFailure{"interface_read", dataFailureReason(err)}
 				return
 			}
-			forwarded, err := sendIPv4Packet(conn, buffer[:n], address, resourceIndex)
+			forwarded, err := sendIPv4Packet(conn, buffer[:n], address, resourceIndex, !modern)
 			if err != nil {
 				failures <- dataFailure{"vpn_send", dataFailureReason(err)}
 				return

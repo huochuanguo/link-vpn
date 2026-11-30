@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net"
@@ -109,9 +111,13 @@ func TestServiceRejectsReadableOrSymlinkCredential(t *testing.T) {
 			directory, data, key := serviceCredential(t)
 			os.WriteFile(filepath.Join(directory, "connection.cred"), sealTestCredential(t, data, key), 0600)
 			path := filepath.Join(directory, name)
-			os.Chmod(path, 0644)
-			if _, err := readServiceRequest(directory); err == nil {
-				t.Fatal("world-readable credential accepted")
+			for _, mode := range []os.FileMode{0644, 0440} {
+				if err := os.Chmod(path, mode); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := readServiceRequest(directory); err == nil {
+					t.Fatalf("credential with unprotected mode %04o accepted", mode)
+				}
 			}
 			other := filepath.Join(directory, "other")
 			os.Rename(path, other)
@@ -120,6 +126,39 @@ func TestServiceRejectsReadableOrSymlinkCredential(t *testing.T) {
 				t.Fatal("symlink credential accepted")
 			}
 		})
+	}
+}
+
+func TestSystemdCredentialACL(t *testing.T) {
+	// The layout produced by systemd 255 for a synthetic DynamicUser (UID 64132).
+	acl, err := hex.DecodeString("0200000001000400ffffffff0200040084fa000004000000ffffffff10000400ffffffff20000000ffffffff")
+	if err != nil || !isSystemdCredentialACL(acl, 64132) {
+		t.Fatal("systemd's per-user read ACL was rejected")
+	}
+	if isSystemdCredentialACL(acl, 64133) || isSystemdCredentialACL(acl, 0) {
+		t.Fatal("ACL for another account was accepted")
+	}
+	for _, test := range []struct {
+		name   string
+		offset int
+		value  byte
+	}{
+		{"unsupported format", 0, 3},
+		{"named user can write", 14, 6},
+		{"root group can read", 22, 4},
+		{"mask allows write", 30, 6},
+		{"others can read", 38, 4},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			changed := bytes.Clone(acl)
+			changed[test.offset] = test.value
+			if isSystemdCredentialACL(changed, 64132) {
+				t.Fatal("unexpected ACL was accepted")
+			}
+		})
+	}
+	if isSystemdCredentialACL(acl[:len(acl)-1], 64132) || isSystemdCredentialACL(append(acl, make([]byte, 8)...), 64132) {
+		t.Fatal("truncated ACL or an additional grant was accepted")
 	}
 }
 

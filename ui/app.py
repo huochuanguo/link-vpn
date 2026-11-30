@@ -597,7 +597,7 @@ class Window(Adw.ApplicationWindow):
         return False
 
     def about(self, _button):
-        dialog = Adw.MessageDialog(transient_for=self, heading='Link VPN 0.2.2', body='Ubuntu VPN 客户端\n\n支持多个服务器配置、账号密码登录、内网直连和连接检查。\n\n密码由系统密钥环管理；服务器证书逐次验证；网络权限在配置完成后释放。\n\n兼容模式的加密限制由服务器决定。本软件尚未经过独立安全审计。\n\n许可证：AGPL-3.0。授权与来源说明见随附文档。')
+        dialog = Adw.MessageDialog(transient_for=self, heading='Link VPN 0.2.3', body='Ubuntu VPN 客户端\n\n支持多个服务器配置、账号密码登录、内网直连和连接检查。\n\n密码由系统密钥环管理；服务器证书逐次验证；网络权限在配置完成后释放。\n\n兼容模式的加密限制由服务器决定。本软件尚未经过独立安全审计。\n\n许可证：AGPL-3.0。授权与来源说明见随附文档。')
         dialog.add_response('close', '关闭')
         dialog.present()
 

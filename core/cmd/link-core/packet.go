@@ -9,8 +9,9 @@ import (
 )
 
 // IP routes send every protocol and port for a destination to the TUN.
-// Before passing a packet to the gateway, enforce its full resource rules.
-func sendIPv4Packet(out io.Writer, packet []byte, address net.IP, resources *ipresource.Index) (bool, error) {
+// Check resource rules before handing a packet to the gateway. Legacy gateways
+// that enumerate only TCP and UDP resources may handle ordinary ping themselves.
+func sendIPv4Packet(out io.Writer, packet []byte, address net.IP, resources *ipresource.Index, legacy bool) (bool, error) {
 	if len(packet) < 20 || packet[0]>>4 != 4 || !net.IP(packet[12:16]).Equal(address) {
 		return false, nil
 	}
@@ -52,7 +53,13 @@ func sendIPv4Packet(out io.Writer, packet []byte, address net.IP, resources *ipr
 	if protocol != "icmp" && port == 0 {
 		return false, nil
 	}
-	if _, ok := resources.Match(net.IP(packet[16:20]), protocol, int(port)); !ok {
+	destination := net.IP(packet[16:20])
+	_, allowed := resources.Match(destination, protocol, int(port))
+	if !allowed && legacy && protocol == "icmp" && headerLength == 20 && transport[0] == 8 && transport[1] == 0 {
+		// Only Echo Request, without IP options, can use the legacy path.
+		allowed = resources.LegacyEchoDestination(destination)
+	}
+	if !allowed {
 		return false, nil
 	}
 	n, err := out.Write(packet)

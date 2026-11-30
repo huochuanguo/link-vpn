@@ -13,7 +13,7 @@ import tempfile
 
 from build_server import ROOT, source_files, write
 
-VERSION = '0.2.2'
+VERSION = '0.2.3'
 
 
 def add_path(archive, path, name):

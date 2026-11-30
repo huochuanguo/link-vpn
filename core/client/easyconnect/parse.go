@@ -101,33 +101,33 @@ func (c *Client) parseResources(resources string) error {
 			}
 			hostList := strings.Split(hostListStr.Value, ";")
 
-			portRangeListStr := rc.SelectAttr("port")
-			if portRangeListStr == nil {
-				continue
-			}
-			portRangeList := strings.Split(portRangeListStr.Value, ";")
-
-			if len(hostList) != len(portRangeList) {
-				log.DebugPrintln("Host and port list length mismatch, skip")
-				continue
+			// ICMP has no transport ports. A gateway can explicitly grant
+			// ICMP for a host or range without sending a port list.
+			var portRangeList []string
+			if protocol != "icmp" {
+				portRangeListStr := rc.SelectAttr("port")
+				if portRangeListStr == nil {
+					continue
+				}
+				portRangeList = strings.Split(portRangeListStr.Value, ";")
+				if len(hostList) != len(portRangeList) {
+					log.DebugPrintln("Host and port list length mismatch, skip")
+					continue
+				}
 			}
 
 			for i, host := range hostList {
-				portRangeStr := portRangeList[i]
-				portRange := strings.Split(portRangeStr, "~")
-				if len(portRange) != 2 {
-					log.DebugPrintf("Invalid port range: %s", portRangeStr)
-					continue
-				}
-				portMin, err := strconv.Atoi(portRange[0])
-				if err != nil {
-					log.DebugPrintf("Invalid port range: %s", portRangeStr)
-					continue
-				}
-				portMax, err := strconv.Atoi(portRange[1])
-				if err != nil {
-					log.DebugPrintf("Invalid port range: %s", portRangeStr)
-					continue
+				var portMin, portMax int
+				if protocol != "icmp" {
+					portRangeStr := portRangeList[i]
+					min, max, ok := strings.Cut(portRangeStr, "~")
+					var minErr, maxErr error
+					portMin, minErr = strconv.Atoi(min)
+					portMax, maxErr = strconv.Atoi(max)
+					if !ok || minErr != nil || maxErr != nil {
+						log.DebugPrintf("Invalid port range: %s", portRangeStr)
+						continue
+					}
 				}
 
 				isDomain := false
@@ -174,7 +174,7 @@ func (c *Client) parseResources(resources string) error {
 						log.DebugPrintf("Add domain: %s, Port range: %d ~ %d, [%s]", host, portMin, portMax, protocol)
 					} else {
 						ipMax = ipMin
-						if hostPortInt, err := strconv.Atoi(hostPort); hostPort != "" && err == nil {
+						if hostPortInt, err := strconv.Atoi(hostPort); protocol != "icmp" && err == nil {
 							portMin = hostPortInt
 							portMax = hostPortInt
 						}

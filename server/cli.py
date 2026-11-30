@@ -232,7 +232,7 @@ def check_configured():
 def main(argv=None):
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     parser = argparse.ArgumentParser(description='Link VPN · Ubuntu Server 后台客户端')
-    parser.add_argument('--version', action='version', version='Link VPN Server 0.3.2')
+    parser.add_argument('--version', action='version', version='Link VPN Server 0.3.5')
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('configure', help='交互式核验证书、配置账号和加密凭据')
     probe_parser = sub.add_parser('probe', help='探测服务器证书，不发送账号密码')

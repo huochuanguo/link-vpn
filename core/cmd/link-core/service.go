@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 var serviceMode bool
@@ -36,6 +39,51 @@ func permanentServiceError(code any) bool {
 	return false
 }
 
+// systemd may keep a credential root-owned and grant read access to its
+// DynamicUser with a POSIX ACL. stat reports the ACL mask as the group mode
+// bits (0440); the owning group itself has no permissions.
+func isSystemdCredentialACL(acl []byte, uid uint32) bool {
+	const undefinedID = ^uint32(0)
+	expected := [...]struct {
+		tag, permissions uint16
+		id               uint32
+	}{
+		{0x01, 4, undefinedID}, // ACL_USER_OBJ: root owner can read
+		{0x02, 4, uid},         // ACL_USER: only the running DynamicUser can read
+		{0x04, 0, undefinedID}, // ACL_GROUP_OBJ: no access
+		{0x10, 4, undefinedID}, // ACL_MASK: at most read
+		{0x20, 0, undefinedID}, // ACL_OTHER: no access
+	}
+	// Linux system.posix_acl_access: version (u32), then 8-byte entries.
+	if uid == 0 || len(acl) != 4+8*len(expected) || binary.LittleEndian.Uint32(acl) != 2 {
+		return false
+	}
+	for i, entry := range expected {
+		data := acl[4+8*i:]
+		if binary.LittleEndian.Uint16(data) != entry.tag || binary.LittleEndian.Uint16(data[2:]) != entry.permissions || binary.LittleEndian.Uint32(data[4:]) != entry.id {
+			return false
+		}
+	}
+	return true
+}
+
+func protectedCredentialMode(file *os.File, info os.FileInfo) bool {
+	if !info.Mode().IsRegular() {
+		return false
+	}
+	mode := info.Mode().Perm()
+	if mode&0077 == 0 {
+		return true
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if mode != 0440 || !ok || stat.Uid != 0 || stat.Gid != 0 {
+		return false
+	}
+	var acl [4 + 5*8]byte
+	n, err := unix.Fgetxattr(int(file.Fd()), "system.posix_acl_access", acl[:])
+	return err == nil && n == len(acl) && isSystemdCredentialACL(acl[:], uint32(os.Geteuid()))
+}
+
 func readProtectedCredential(directory, name string, limit int) ([]byte, error) {
 	file, err := os.OpenFile(filepath.Join(directory, name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -43,7 +91,7 @@ func readProtectedCredential(directory, name string, limit int) ([]byte, error) 
 	}
 	defer file.Close()
 	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+	if err != nil || !protectedCredentialMode(file, info) {
 		return nil, errors.New("service credential permissions are invalid")
 	}
 	data, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
