@@ -35,10 +35,15 @@ class ServerPackagingTests(unittest.TestCase):
                 target.write_bytes((ROOT / path).read_text(encoding='utf-8').encode('utf-8').replace(b'\n', b'\r\n'))
             for path in ('LICENSE', 'README.md', 'SERVER.md', 'THIRD_PARTY_NOTICES.md', 'VALIDATION.md'):
                 (source / path).touch()
+            shutil.copyfile(ROOT / 'VERSION', source / 'VERSION')
             with patch.object(builder, 'ROOT', source), patch.object(builder.subprocess, 'run', side_effect=build_or_run):
                 builder.build(output, 'test-go')
 
-            subprocess.run(['dpkg-deb', '-x', str(next(output.glob('*.deb'))), str(unpacked)], check=True)
+            package = next(output.glob('*.deb'))
+            self.assertEqual(subprocess.check_output(['dpkg-deb', '-f', str(package), 'Version'], text=True).strip(),
+                             builder.VERSION)
+            subprocess.run(['dpkg-deb', '-x', str(package), str(unpacked)], check=True)
+            self.assertEqual((unpacked / 'opt/link-vpn-server/VERSION').read_text().strip(), builder.VERSION)
             launcher = unpacked / 'usr/sbin/link-vpn-server'
             self.assertEqual(launcher.read_bytes().split(b'\n', 1)[0], b'#!/usr/bin/python3 -I')
             self.assertNotIn(b'\r', launcher.read_bytes())
@@ -50,6 +55,8 @@ class ServerPackagingTests(unittest.TestCase):
                                  f'Link VPN Server {builder.VERSION}')
 
             with tarfile.open(next(output.glob('*.tar.gz'))) as archive:
+                with archive.extractfile(f'link-vpn-{builder.VERSION}/VERSION') as entry:
+                    self.assertEqual(entry.read().decode('ascii').strip(), builder.VERSION)
                 for path in ('server/cli.py', 'server/link-vpn-server.service', 'packaging/build_server.py'):
                     with archive.extractfile(f'link-vpn-{builder.VERSION}/{path}') as entry:
                         self.assertNotIn(b'\r', entry.read())

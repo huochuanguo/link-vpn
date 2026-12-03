@@ -4,12 +4,12 @@ Link VPN 是独立的 VPN 客户端，服务器地址由用户填写，不内置
 
 | 版本 | 适用环境 | 使用方式 | 分发格式 |
 | --- | --- | --- | --- |
-| Desktop 0.2.3 | Ubuntu 24.04，amd64/x86_64，图形桌面 | GTK 界面、系统密钥环；关闭窗口即断开 | 带已编译核心的 `.tar.gz` 安装包 |
-| Server 0.3.7 | Ubuntu 22.04 / 24.04，amd64/x86_64，systemd 249+ | 命令行、加密凭据、后台运行、可选开机自启 | `.deb` 安装包 |
+| Desktop 0.3.8 | Ubuntu 24.04，amd64/x86_64，图形桌面 | GTK 界面、系统密钥环；关闭窗口即断开 | 带已编译核心的 `.tar.gz` 安装包 |
+| Server 0.3.8 | Ubuntu 22.04 / 24.04，amd64/x86_64，systemd 249+ | 命令行、加密凭据、后台运行、可选开机自启 | `.deb` 安装包 |
 
 Server 版也是用来访问内网的 VPN **客户端**，不会把机器变成供其他设备接入的 VPN 服务端或共享网关。Ubuntu 22.04 目前适配的是 Server 版；桌面版使用较新的 libadwaita 控件，不能据此视为已支持 22.04。
 
-**下载预编译版本**：[Desktop 0.2.3](https://github.com/huochuanguo/link-vpn/releases/tag/desktop-v0.2.3) · [Server 0.3.7](https://github.com/huochuanguo/link-vpn/releases/tag/server-v0.3.7)。两个版本均提供对应源码和 `SHA256SUMS`。
+**下载预编译版本**：[Link VPN v0.3.8](https://github.com/huochuanguo/link-vpn/releases/tag/v0.3.8)。Desktop 和 Server 使用同一个版本号与 GitHub Release，按环境下载对应的安装包；两者共用一份完整源码和 `SHA256SUMS`。
 
 ## 一、从源码打包
 
@@ -20,9 +20,27 @@ go version
 python3 --version
 ```
 
-Ubuntu 软件源中的默认 Go 版本可能不满足要求，请先安装符合版本要求的 Go 并加入 `PATH`。如果 Go 没在 `PATH` 中，两个打包脚本均支持 `--go /path/to/go`。构建时需要能够下载 `core/go.mod` 中的依赖。
+Ubuntu 软件源中的默认 Go 版本可能不满足要求，请先安装符合版本要求的 Go 并加入 `PATH`。如果 Go 没在 `PATH` 中，以下打包脚本均支持 `--go /path/to/go`。构建时需要能够下载 `core/go.mod` 中的依赖。
 
-### 桌面客户端打包
+### 打包统一发布版本
+
+根目录的 `VERSION` 是两个安装包的版本来源。统一发布时执行：
+
+```bash
+python3 packaging/build_release.py --output dist/release
+```
+
+```text
+dist/release/
+├── link-vpn-desktop_0.3.8_ubuntu24.04_amd64.tar.gz
+├── link-vpn-server_0.3.8_amd64.deb
+├── link-vpn-0.3.8-source.tar.gz
+└── SHA256SUMS
+```
+
+将这四个文件上传至同一个 `v0.3.8` Release。如只需构建一个客户端，可使用下面的单独打包命令。
+
+### 单独打包桌面客户端
 
 ```bash
 python3 packaging/build_desktop.py --output dist/desktop
@@ -32,8 +50,8 @@ python3 packaging/build_desktop.py --output dist/desktop
 
 ```text
 dist/desktop/
-├── link-vpn-desktop_0.2.3_ubuntu24.04_amd64.tar.gz
-├── link-vpn-desktop-0.2.3-source.tar.gz
+├── link-vpn-desktop_0.3.8_ubuntu24.04_amd64.tar.gz
+├── link-vpn-desktop-0.3.8-source.tar.gz
 └── SHA256SUMS
 ```
 
@@ -41,7 +59,7 @@ dist/desktop/
 
 脚本在临时目录使用 `CGO_ENABLED=0` 构建 linux/amd64 核心，复制明确列出的发布文件，并调用 `make_manifest.py` 为实际载荷生成 SHA-256 清单；不会改写工作目录中原有的 `bin/link-core` 或 `manifest.json`，也不会安装或启动 VPN。不要将整个工作目录直接压缩，以免带入配置、密钥、日志或构建缓存。
 
-### Server 客户端打包
+### 单独打包 Server 客户端
 
 ```bash
 python3 packaging/build_server.py --output dist/server
@@ -51,23 +69,23 @@ python3 packaging/build_server.py --output dist/server
 
 ```text
 dist/server/
-├── link-vpn-server_0.3.7_amd64.deb
-├── link-vpn-0.3.7-source.tar.gz
+├── link-vpn-server_0.3.8_amd64.deb
+├── link-vpn-0.3.8-source.tar.gz
 └── SHA256SUMS
 ```
 
-两个脚本只负责构建和打包，不代替下文的测试。发布文件均不应包含账号、密码、个人连接配置、主密钥或日志。
+这些脚本只负责构建和打包，不代替下文的测试。发布文件均不应包含账号、密码、个人连接配置、主密钥或日志。
 
 ### 校验发布文件
 
 在对应输出目录执行。以下命令假定安装包、源码包和 `SHA256SUMS` 都在同一目录：
 
 ```bash
-cd dist/desktop
+cd dist/release
 sha256sum -c SHA256SUMS
 ```
 
-Server 包在 `dist/server` 中执行同样的校验。`SHA256SUMS` 和桌面安装清单用于检测内容变化，不是发布者数字签名；应从可信渠道取得安装包及校验文件。
+单独打包时，在对应的 `dist/desktop` 或 `dist/server` 中校验。如果只从 Release 下载了一个安装包，可运行 `sha256sum -c --ignore-missing SHA256SUMS`，只校验已下载的文件。`SHA256SUMS` 和桌面安装清单用于检测内容变化，不是发布者数字签名；应从可信渠道取得安装包及校验文件。
 
 ## 二、桌面客户端安装与使用
 
@@ -84,8 +102,8 @@ sudo apt install python3 python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 \
 将桌面分发压缩包复制到目标机器，在该文件所在目录执行：
 
 ```bash
-tar -xzf link-vpn-desktop_0.2.3_ubuntu24.04_amd64.tar.gz
-cd link-vpn-desktop-0.2.3
+tar -xzf link-vpn-desktop_0.3.8_ubuntu24.04_amd64.tar.gz
+cd link-vpn-desktop-0.3.8
 python3 -I install.py
 ```
 
@@ -107,7 +125,7 @@ python3 -I /opt/link-vpn/ui/app.py
 
 “新增连接”可保存其他服务器；同一时间只能激活一条连接。“保存”只保存连接元数据；密码仅在连接成功后按开关设置存入系统密钥环。不同连接、服务器和账号独立管理密码与信任；修改服务器地址会清除原账号、表单密码、指纹和兼容授权。
 
-桌面版 0.2.3 修复兼容隧道的 `ping` 回归：网关未列出显式 IPv4 ICMP 或全协议规则时，客户端会把发往已有 TCP/UDP 资源地址的标准 `ping` 交给网关处理。TCP 和 UDP 继续按网关下发的目标 IP、协议和端口检查。升级保留原有连接配置和密码。如果连接断开，界面会显示错误发生的阶段和原因类别。
+桌面版保留了从 0.2.3 开始的兼容隧道 `ping` 修复：网关未列出显式 IPv4 ICMP 或全协议规则时，客户端会把发往已有 TCP/UDP 资源地址的标准 `ping` 交给网关处理。TCP 和 UDP 继续按网关下发的目标 IP、协议和端口检查。升级保留原有连接配置和密码。如果连接断开，界面会显示错误发生的阶段和原因类别。
 
 点击“断开”或关闭窗口会退出核心并清理临时网卡、路由。桌面版暂不提供自动重连、关闭窗口后驻留或开机自连，这些需求应使用 Server 版。
 
@@ -133,7 +151,7 @@ python3 -I install.py
 在 `.deb` 所在目录执行：
 
 ```bash
-sudo apt install ./link-vpn-server_0.3.7_amd64.deb
+sudo apt install ./link-vpn-server_0.3.8_amd64.deb
 sudo link-vpn-server configure
 ```
 
@@ -183,10 +201,10 @@ sudo link-vpn-server disable
 
 ### 升级与卸载
 
-从 0.3.1 至 0.3.6 升级到 0.3.7，**无需重新配置账号密码或证书**：
+从 0.3.1 至 0.3.7 升级到 0.3.8，**无需重新配置账号密码或证书**：
 
 ```bash
-sudo apt install ./link-vpn-server_0.3.7_amd64.deb
+sudo apt install ./link-vpn-server_0.3.8_amd64.deb
 sudo link-vpn-server restart
 ```
 
@@ -196,7 +214,7 @@ sudo link-vpn-server restart
 
 ### 常见提示与排错
 
-- **0.3.6 执行命令报 Python `Unknown option: -`**：Windows 换行混入了 Linux 命令入口，升级到 0.3.7 可修复。在升级前可用 `sudo /usr/bin/python3 -I /usr/sbin/link-vpn-server restart` 临时重连，无需重新配置。
+- **0.3.6 执行命令报 Python `Unknown option: -`**：Windows 换行混入了 Linux 命令入口，升级到 0.3.7 或更新版本可修复。在升级前可用 `sudo /usr/bin/python3 -I /usr/sbin/link-vpn-server restart` 临时重连，无需重新配置。
 
 - **APT 提示 `_apt` 无法访问本地 `.deb`，已改用 root 下载**：若前面显示“正在设置 link-vpn-server”并成功结束，说明已安装完成。这是本地文件访问提示，不需要重装或放宽整个家目录的权限。
 - **0.3.1 的 `Unit link-vpn-server.service not loaded`**：启动器在首次调用实际 start 之前，将清除失败状态的错误当作致命错误。升级到 0.3.2 已修复，不需要重新配置账号密码。旧版可临时直接执行以下命令绕过启动器；如果直接启动仍失败，应查看真实服务日志。

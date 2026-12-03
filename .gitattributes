@@ -3,3 +3,4 @@
 *.policy text eol=lf
 /server/*.service text eol=lf
 /system/link-vpn-helper text eol=lf
+/VERSION text eol=lf

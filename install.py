@@ -22,7 +22,7 @@ def main():
         if subprocess.run(['/usr/bin/systemctl', 'is-active', '--quiet', unit]).returncode == 0:
             raise RuntimeError('请先断开当前连接，再安装更新。')
     manifest = json.loads((BASE / 'manifest.json').read_text())
-    allowed = ['bin/link-core', 'ui/app.py', 'ui/storage.py', 'system/link-vpn-helper',
+    allowed = ['bin/link-core', 'ui/app.py', 'ui/storage.py', 'VERSION', 'system/link-vpn-helper',
                'system/org.linkvpn.connect.policy', 'LICENSE', 'README.md', 'THIRD_PARTY_NOTICES.md', 'Link VPN.desktop']
     payload = {}
     for relative in allowed:
@@ -33,6 +33,8 @@ def main():
         if hashlib.sha256(content).hexdigest() != manifest['files'].get(relative):
             raise RuntimeError('安装文件校验失败：' + relative)
         payload[relative] = content
+    if payload['VERSION'].decode('ascii').strip() != manifest.get('version'):
+        raise RuntimeError('安装包版本与清单不一致。')
     if DEST.is_symlink() or (DEST.exists() and not (DEST / 'INSTALLATION.json').is_file()):
         raise RuntimeError('目标目录不属于本程序，停止安装。')
     legacy = Path('/opt/buaa-connect')
@@ -40,7 +42,7 @@ def main():
         marker = legacy / 'INSTALLATION.json'
         if legacy.is_symlink() or not marker.is_file() or json.loads(marker.read_text()).get('application') != 'Buaa Connect':
             raise RuntimeError('旧版安装标记不匹配，停止迁移。')
-    for relative in ['bin/link-core', 'ui/app.py', 'ui/storage.py', 'LICENSE', 'README.md', 'THIRD_PARTY_NOTICES.md']:
+    for relative in ['bin/link-core', 'ui/app.py', 'ui/storage.py', 'VERSION', 'LICENSE', 'README.md', 'THIRD_PARTY_NOTICES.md']:
         target = DEST / relative
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
         target.write_bytes(payload[relative])

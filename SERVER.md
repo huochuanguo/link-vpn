@@ -1,4 +1,4 @@
-# Link VPN Server 0.3.7
+# Link VPN Server 0.3.8
 
 适用于 **Ubuntu Server 22.04 / 24.04、amd64/x86_64、Python 3.10+、systemd 249+**。这是在服务器上运行的 VPN 客户端，用来访问获得授权的内网；不会把这台机器变成供其他设备接入的 VPN 服务端或共享网关。
 
@@ -9,7 +9,7 @@
 将 `.deb` 复制到目标服务器，在该文件所在目录运行：
 
 ```bash
-sudo apt install ./link-vpn-server_0.3.7_amd64.deb
+sudo apt install ./link-vpn-server_0.3.8_amd64.deb
 sudo link-vpn-server configure
 sudo link-vpn-server start
 link-vpn-server status
@@ -62,6 +62,8 @@ sudo link-vpn-server start
 部分服务器使用 TLS 1.1 / RC4 隧道，协议加密风险仍然存在，内网应用应使用 SSH、HTTPS 或启用 TLS 的数据库连接。证书变化必须重新核验，后台模式不会自动接受新指纹。不自动接管内网 DNS，也不增加 IP 转发或 NAT 规则。
 
 ## 升级、卸载与源码
+
+0.3.8 与桌面版使用同一个发布版本，凭据格式和重连策略不变。下载可直接前往 [统一发布页](https://github.com/huochuanguo/link-vpn/releases/tag/v0.3.8)。
 
 0.3.7 修复从 Windows 检出目录打包时，Linux 命令入口因 CRLF 换行无法启动的问题。升级保留现有凭据和 0.3.6 的重试策略。
 

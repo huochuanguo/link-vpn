@@ -5,13 +5,16 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '0.3.7'
+VERSION = (ROOT / 'VERSION').read_text(encoding='ascii').strip()
+if not re.fullmatch(r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}', VERSION):
+    raise ValueError('VERSION must be a numeric major.minor.patch version')
 
 
 def write(path, content, mode=0o644):
@@ -24,7 +27,7 @@ def source_files():
     # Explicit source roots; never walk user configuration, .git, build caches,
     # binaries or unrelated files from the surrounding workspace.
     top = ['.gitattributes', '.gitignore', 'LICENSE', 'README.md', 'SERVER.md', 'THIRD_PARTY_NOTICES.md',
-           'VALIDATION.md', 'install.py', 'make_manifest.py', 'Link VPN.desktop']
+           'VALIDATION.md', 'install.py', 'make_manifest.py', 'Link VPN.desktop', 'VERSION']
     paths = [ROOT / name for name in top]
     for directory in ['core', 'ui', 'system', 'tests', 'server', 'packaging']:
         paths.extend((ROOT / directory).rglob('*'))
@@ -39,7 +42,7 @@ def source_files():
 
 
 def needs_lf(path):
-    return path.suffix in {'.py', '.service', '.desktop', '.policy'} or path.name == 'link-vpn-helper'
+    return path.suffix in {'.py', '.service', '.desktop', '.policy'} or path.name in {'link-vpn-helper', 'VERSION'}
 
 
 def add_source_file(archive, path, info):
@@ -52,9 +55,26 @@ def add_source_file(archive, path, info):
             archive.addfile(info, stream)
 
 
-def build(output, go):
+def build_source(output, name='link-vpn'):
+    root_name = f'{name}-{VERSION}'
+    source = output / f'{root_name}-source.tar.gz'
+    with tarfile.open(source, 'w:gz') as archive:
+        for path in source_files():
+            info = archive.gettarinfo(str(path), arcname=f'{root_name}/' + path.relative_to(ROOT).as_posix())
+            info.uid = info.gid = 0
+            info.uname = info.gname = 'root'
+            add_source_file(archive, path, info)
+    return source
+
+
+def write_checksums(output, *files):
+    write(output / 'SHA256SUMS', ''.join(
+        hashlib.sha256(path.read_bytes()).hexdigest() + '  ' + path.name + '\n' for path in files))
+
+
+def build(output, go, *, with_source=True):
     output.mkdir(parents=True, exist_ok=True)
-    stem = f'link-vpn-server_{VERSION}_amd64'
+    package = output / f'link-vpn-server_{VERSION}_amd64.deb'
     with tempfile.TemporaryDirectory(prefix='link-vpn-server-build-') as directory:
         stage = Path(directory) / 'package'
         binary = stage / 'opt/link-vpn-server/bin/link-core'
@@ -63,6 +83,7 @@ def build(output, go):
         subprocess.run([go, '-C', str(ROOT / 'core'), 'build', '-trimpath', '-buildvcs=false', '-ldflags=-s -w',
                         '-o', str(binary), './cmd/link-core'], env=environment, check=True)
         binary.chmod(0o755)
+        write(binary.parent.parent / 'VERSION', VERSION + '\n')
         cli = stage / 'usr/sbin/link-vpn-server'
         # 不能直接复制 Windows 检出的 CRLF，否则 Linux 会把回车传给 Python 的 -I 参数。
         write(cli, (ROOT / 'server/cli.py').read_text(encoding='utf-8'), 0o755)
@@ -117,18 +138,11 @@ exit 0
         for path in stage.rglob('*'):
             if path.is_dir():
                 path.chmod(0o755)
-        subprocess.run(['dpkg-deb', '--root-owner-group', '--build', str(stage), str(output / (stem + '.deb'))], check=True)
-    source = output / f'link-vpn-{VERSION}-source.tar.gz'
-    with tarfile.open(source, 'w:gz') as archive:
-        for path in source_files():
-            info = archive.gettarinfo(str(path), arcname=f'link-vpn-{VERSION}/' + path.relative_to(ROOT).as_posix())
-            info.uid = info.gid = 0
-            info.uname = info.gname = 'root'
-            add_source_file(archive, path, info)
-    names = [stem + '.deb', source.name]
-    checksums = ''.join(hashlib.sha256((output / name).read_bytes()).hexdigest() + '  ' + name + '\n' for name in names)
-    write(output / 'SHA256SUMS', checksums)
-    print('Artifacts: ' + str(output))
+        subprocess.run(['dpkg-deb', '--root-owner-group', '--build', str(stage), str(package)], check=True)
+    if with_source:
+        write_checksums(output, package, build_source(output))
+        print('Artifacts: ' + str(output))
+    return package
 
 
 if __name__ == '__main__':
