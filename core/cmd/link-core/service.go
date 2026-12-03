@@ -3,14 +3,17 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -167,12 +170,73 @@ func serviceMain() int {
 		emit("error", map[string]any{"code": "invalid_request"})
 		return 78
 	}
-	// systemd owns lifetime through SIGTERM; closed stdin must not disconnect it.
-	err = runRequest(req, nil)
+	// 退避等待与连接使用同一信号上下文，systemd 停止服务时两者都能取消。
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer cancel()
+	return runServiceConnection(ctx, func(connected func()) error { return runRequest(ctx, req, nil, connected) })
+}
+
+func runServiceConnection(ctx context.Context, connect func(connected func()) error) int {
+	runtimeDir := os.Getenv("RUNTIME_DIRECTORY")
+	if !filepath.IsAbs(runtimeDir) {
+		return serviceRetryStateFailure()
+	}
+	path := filepath.Join(runtimeDir, "retry.json")
+	state, err := readServiceRetry(path)
+	if err != nil {
+		return serviceRetryStateFailure()
+	}
+	initial := state.Until.IsZero()
+	wait, allowed := state.plan(time.Now())
+	if !allowed {
+		return serviceRetryExhausted(state.Attempts)
+	}
+	if wait > 0 {
+		notifySystemd(fmt.Sprintf("EXTEND_TIMEOUT_USEC=%d\nSTATUS=Waiting to retry VPN connection", (wait + serviceStartupBudget).Microseconds()))
+		emit("retry_wait", map[string]any{"attempt": state.Attempts + 1, "seconds": int(wait.Seconds())})
+	}
+	if waitForServiceRetry(ctx, wait) != nil {
+		return 0
+	}
+	now := time.Now()
+	if initial {
+		state.Until = now.Add(serviceRetryWindow)
+	} else {
+		if !now.Before(state.Until) {
+			return serviceRetryExhausted(state.Attempts)
+		}
+		state.Attempts++
+	}
+	// 在连接前落盘，防止启动超时杀掉进程时丢失本轮重试次数。
+	if err := writeServiceRetry(path, state); err != nil {
+		return serviceRetryStateFailure()
+	}
+	err = connect(func() {
+		initial = true
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			emit("error", map[string]any{"code": "retry_state_cleanup_failed"})
+		}
+	})
 	notifySystemd("STOPPING=1\nSTATUS=VPN disconnected")
 	emit("stopped", map[string]any{"ok": err == nil})
 	if err != nil {
+		if serviceExitCode == 1 && initial && ctx.Err() == nil {
+			// 首次连接失败或已建立的隧道断开时，从故障时刻开始计算新的一小时。
+			if err := writeServiceRetry(path, serviceRetryState{Until: time.Now().Add(serviceRetryWindow)}); err != nil {
+				return serviceRetryStateFailure()
+			}
+		}
 		return serviceExitCode
 	}
 	return 0
+}
+
+func serviceRetryStateFailure() int {
+	emit("error", map[string]any{"code": "retry_state_failed"})
+	return serviceRetryStopped
+}
+
+func serviceRetryExhausted(attempts int) int {
+	emit("error", map[string]any{"code": "retry_exhausted", "attempts": attempts, "window_seconds": int(serviceRetryWindow.Seconds())})
+	return serviceRetryStopped
 }

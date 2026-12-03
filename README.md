@@ -5,13 +5,15 @@ Link VPN 是独立的 VPN 客户端，服务器地址由用户填写，不内置
 | 版本 | 适用环境 | 使用方式 | 分发格式 |
 | --- | --- | --- | --- |
 | Desktop 0.2.3 | Ubuntu 24.04，amd64/x86_64，图形桌面 | GTK 界面、系统密钥环；关闭窗口即断开 | 带已编译核心的 `.tar.gz` 安装包 |
-| Server 0.3.5 | Ubuntu 22.04 / 24.04，amd64/x86_64，systemd 249+ | 命令行、加密凭据、后台运行、可选开机自启 | `.deb` 安装包 |
+| Server 0.3.7 | Ubuntu 22.04 / 24.04，amd64/x86_64，systemd 249+ | 命令行、加密凭据、后台运行、可选开机自启 | `.deb` 安装包 |
 
 Server 版也是用来访问内网的 VPN **客户端**，不会把机器变成供其他设备接入的 VPN 服务端或共享网关。Ubuntu 22.04 目前适配的是 Server 版；桌面版使用较新的 libadwaita 控件，不能据此视为已支持 22.04。
 
+**下载预编译版本**：[Desktop 0.2.3](https://github.com/huochuanguo/link-vpn/releases/tag/desktop-v0.2.3) · [Server 0.3.7](https://github.com/huochuanguo/link-vpn/releases/tag/server-v0.3.7)。两个版本均提供对应源码和 `SHA256SUMS`。
+
 ## 一、从源码打包
 
-以下命令均在仓库根目录执行。打包需要 **Go 1.26 或更新版本、Python 3.10+**；Server 的 `.deb` 构建还需要 `dpkg-deb`（Ubuntu 通常已提供）。目标机器使用预编译安装包时不需要 Go。当前验证使用 Go 1.27.3。
+以下命令均在仓库根目录执行。打包需要 **Go 1.26 或更新版本、Python 3.10+**；Server 的 `.deb` 构建还需要 `dpkg-deb`（Ubuntu 通常已提供）。目标机器使用预编译安装包时不需要 Go。
 
 ```bash
 go version
@@ -49,8 +51,8 @@ python3 packaging/build_server.py --output dist/server
 
 ```text
 dist/server/
-├── link-vpn-server_0.3.5_amd64.deb
-├── link-vpn-0.3.5-source.tar.gz
+├── link-vpn-server_0.3.7_amd64.deb
+├── link-vpn-0.3.7-source.tar.gz
 └── SHA256SUMS
 ```
 
@@ -131,7 +133,7 @@ python3 -I install.py
 在 `.deb` 所在目录执行：
 
 ```bash
-sudo apt install ./link-vpn-server_0.3.5_amd64.deb
+sudo apt install ./link-vpn-server_0.3.7_amd64.deb
 sudo link-vpn-server configure
 ```
 
@@ -175,16 +177,16 @@ sudo link-vpn-server stop
 sudo link-vpn-server disable
 ```
 
-也可以直接用 `systemctl` / `journalctl` 管理 `link-vpn-server.service`。暂时性断线按 30 秒间隔重试，15 分钟内最多启动 3 次；错误密码、证书变化或过期、配置错误、未允许兼容隧道等永久性错误不会自动重试，以避免反复提交凭据或静默接受新证书。修复原因后用 `start` 或 `restart` 手动恢复。
+也可以直接用 `systemctl` / `journalctl` 管理 `link-vpn-server.service`。对于原本允许自动重试的失败，从首次失败或已建立的隧道断开起，在 1 小时内重试：首次等 30 秒，之后每次失败后依次等 1 分钟、2 分钟、5 分钟，后续保持 5 分钟。成功连接后重置窗口；到期不再发起新的连接，并记录 `retry_exhausted`。原有认证、证书及配置等错误的停止规则不变。过期后可用 `sudo link-vpn-server start` 手动启动；如果正在退避，使用 `sudo link-vpn-server restart` 可清除等待并立即尝试。
 
 修改地址、账号、密码或证书前，先 `sudo link-vpn-server stop`，再执行 `configure` 和 `start`。
 
 ### 升级与卸载
 
-从 0.3.1 至 0.3.4 升级到 0.3.5，**无需重新配置账号密码或证书**：
+从 0.3.1 至 0.3.6 升级到 0.3.7，**无需重新配置账号密码或证书**：
 
 ```bash
-sudo apt install ./link-vpn-server_0.3.5_amd64.deb
+sudo apt install ./link-vpn-server_0.3.7_amd64.deb
 sudo link-vpn-server restart
 ```
 
@@ -193,6 +195,8 @@ sudo link-vpn-server restart
 卸载使用 `sudo apt remove link-vpn-server`，会停止并禁用后台服务。remove / purge 均保留 `/etc/link-vpn-server` 中的加密配置和主密钥，避免误删；彻底清除凭据需由管理员另行处理该目录。
 
 ### 常见提示与排错
+
+- **0.3.6 执行命令报 Python `Unknown option: -`**：Windows 换行混入了 Linux 命令入口，升级到 0.3.7 可修复。在升级前可用 `sudo /usr/bin/python3 -I /usr/sbin/link-vpn-server restart` 临时重连，无需重新配置。
 
 - **APT 提示 `_apt` 无法访问本地 `.deb`，已改用 root 下载**：若前面显示“正在设置 link-vpn-server”并成功结束，说明已安装完成。这是本地文件访问提示，不需要重装或放宽整个家目录的权限。
 - **0.3.1 的 `Unit link-vpn-server.service not loaded`**：启动器在首次调用实际 start 之前，将清除失败状态的错误当作致命错误。升级到 0.3.2 已修复，不需要重新配置账号密码。旧版可临时直接执行以下命令绕过启动器；如果直接启动仍失败，应查看真实服务日志。

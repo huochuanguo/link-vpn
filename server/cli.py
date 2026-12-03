@@ -232,7 +232,7 @@ def check_configured():
 def main(argv=None):
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     parser = argparse.ArgumentParser(description='Link VPN · Ubuntu Server 后台客户端')
-    parser.add_argument('--version', action='version', version='Link VPN Server 0.3.5')
+    parser.add_argument('--version', action='version', version='Link VPN Server 0.3.7')
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('configure', help='交互式核验证书、配置账号和加密凭据')
     probe_parser = sub.add_parser('probe', help='探测服务器证书，不发送账号密码')
@@ -259,15 +259,24 @@ def main(argv=None):
             command = ['/usr/bin/systemctl', '--no-pager', '--full', 'status', UNIT]
         else:
             require_root()
+            systemctl = '/usr/bin/systemctl'
             if args.command in ('start', 'restart', 'enable'):
                 check_configured()
-                # ResetFailedUnit does not load an installed unit on first use.
-                # It may fail with "not loaded" even though StartUnit succeeds.
-                # Let the requested action load the unit and report real errors.
-                subprocess.run(['/usr/bin/systemctl', 'reset-failed', UNIT],
-                               check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            command = ['/usr/bin/systemctl', args.command]
-            if args.command in ('enable', 'disable'):
+            if args.command in ('stop', 'restart', 'disable'):
+                stop_action = ['disable', '--now'] if args.command == 'disable' else ['stop']
+                stopped = subprocess.run([systemctl, *stop_action, UNIT])
+                if stopped.returncode:
+                    return stopped.returncode
+            # 首次启动时单元可能尚未加载，清除失败状态失败不应阻止后续操作。
+            subprocess.run([systemctl, 'reset-failed', UNIT],
+                           check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if args.command in ('stop', 'restart', 'disable'):
+                # 清除 systemd 等待自动重启时可能保留的运行状态。
+                cleaned = subprocess.run([systemctl, 'clean', '--what=runtime', UNIT])
+                if cleaned.returncode or args.command != 'restart':
+                    return cleaned.returncode
+            command = [systemctl, 'start' if args.command == 'restart' else args.command]
+            if args.command == 'enable':
                 command.append('--now')
             command.append(UNIT)
         return subprocess.run(command).returncode

@@ -3,8 +3,9 @@ Description=Link VPN background client
 Documentation=file:/usr/share/doc/link-vpn-server/SERVER.md
 Wants=network-online.target
 After=network-online.target
-StartLimitIntervalSec=900
-StartLimitBurst=3
+# 仅为核心启动前失败或快速崩溃兜底，正常重连由核心限制为一小时。
+StartLimitIntervalSec=10min
+StartLimitBurst=12
 
 [Service]
 Type=notify
@@ -14,12 +15,13 @@ LoadCredential=connection.cred:/etc/link-vpn-server/connection.cred
 LoadCredential=master.key:/etc/link-vpn-server/master.key
 ExecStart=/opt/link-vpn-server/bin/link-core --service
 Restart=on-failure
-RestartSec=30
-RestartPreventExitStatus=78
+RestartSec=30s
+RestartPreventExitStatus=75 78
 TimeoutStartSec=90
 TimeoutStopSec=15
 KillMode=control-group
 RuntimeDirectory=link-vpn-server
+RuntimeDirectoryPreserve=restart
 WorkingDirectory=/run/link-vpn-server
 AmbientCapabilities=CAP_NET_ADMIN
 CapabilityBoundingSet=CAP_NET_ADMIN

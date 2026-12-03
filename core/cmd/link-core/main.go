@@ -298,10 +298,12 @@ func run(reader *bufio.Reader) error {
 		emit("error", map[string]any{"code": "invalid_request"})
 		return err
 	}
-	return runRequest(req, reader)
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer cancel()
+	return runRequest(ctx, req, reader, nil)
 }
 
-func runRequest(req Request, reader *bufio.Reader) error {
+func runRequest(parent context.Context, req Request, reader *bufio.Reader, onConnected func()) error {
 	if os.Geteuid() == 0 {
 		emit("error", map[string]any{"code": "isolation_failed"})
 		return errors.New("refusing to run VPN data plane as root")
@@ -314,7 +316,7 @@ func runRequest(req Request, reader *bufio.Reader) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	if reader != nil {
 		go func() {
@@ -468,6 +470,9 @@ func runRequest(req Request, reader *bufio.Reader) error {
 	}
 	dns, _ := c.DNSServer()
 	icmpRules := resourceIndex.ICMPRuleCount()
+	if onConnected != nil {
+		onConnected()
+	}
 	emit("connected", map[string]any{"address": address.String(), "routes": count, "skipped_routes": skipped, "interface": interfaceName, "legacy": !modern, "dns_available": dns != "", "capabilities": "dropped", "uid": os.Geteuid(), "icmp_rules": icmpRules, "legacy_ping_compat": !modern && icmpRules == 0})
 	var sent, received, filtered atomic.Uint64
 	type dataFailure struct{ stage, reason string }

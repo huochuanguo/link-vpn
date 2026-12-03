@@ -2,6 +2,7 @@
 """Build an Ubuntu Server 22.04/24.04 amd64 package and matching source archive."""
 import argparse
 import hashlib
+import io
 import os
 from pathlib import Path
 import shutil
@@ -10,19 +11,19 @@ import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '0.3.5'
+VERSION = '0.3.7'
 
 
 def write(path, content, mode=0o644):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content)
+    path.write_text(content, encoding='utf-8', newline='\n')
     path.chmod(mode)
 
 
 def source_files():
     # Explicit source roots; never walk user configuration, .git, build caches,
     # binaries or unrelated files from the surrounding workspace.
-    top = ['.gitignore', 'LICENSE', 'README.md', 'SERVER.md', 'THIRD_PARTY_NOTICES.md',
+    top = ['.gitattributes', '.gitignore', 'LICENSE', 'README.md', 'SERVER.md', 'THIRD_PARTY_NOTICES.md',
            'VALIDATION.md', 'install.py', 'make_manifest.py', 'Link VPN.desktop']
     paths = [ROOT / name for name in top]
     for directory in ['core', 'ui', 'system', 'tests', 'server', 'packaging']:
@@ -37,6 +38,20 @@ def source_files():
         yield path
 
 
+def needs_lf(path):
+    return path.suffix in {'.py', '.service', '.desktop', '.policy'} or path.name == 'link-vpn-helper'
+
+
+def add_source_file(archive, path, info):
+    if needs_lf(path):
+        data = path.read_bytes().replace(b'\r\n', b'\n')
+        info.size = len(data)
+        archive.addfile(info, io.BytesIO(data))
+    else:
+        with path.open('rb') as stream:
+            archive.addfile(info, stream)
+
+
 def build(output, go):
     output.mkdir(parents=True, exist_ok=True)
     stem = f'link-vpn-server_{VERSION}_amd64'
@@ -49,13 +64,10 @@ def build(output, go):
                         '-o', str(binary), './cmd/link-core'], env=environment, check=True)
         binary.chmod(0o755)
         cli = stage / 'usr/sbin/link-vpn-server'
-        cli.parent.mkdir(parents=True)
-        shutil.copyfile(ROOT / 'server/cli.py', cli)
-        cli.chmod(0o755)
+        # 不能直接复制 Windows 检出的 CRLF，否则 Linux 会把回车传给 Python 的 -I 参数。
+        write(cli, (ROOT / 'server/cli.py').read_text(encoding='utf-8'), 0o755)
         service = stage / 'usr/lib/systemd/system/link-vpn-server.service'
-        service.parent.mkdir(parents=True)
-        shutil.copyfile(ROOT / 'server/link-vpn-server.service', service)
-        service.chmod(0o644)
+        write(service, (ROOT / 'server/link-vpn-server.service').read_text(encoding='utf-8'))
         docs = stage / 'usr/share/doc/link-vpn-server'
         docs.mkdir(parents=True)
         for name in ['LICENSE', 'README.md', 'SERVER.md', 'THIRD_PARTY_NOTICES.md', 'VALIDATION.md']:
@@ -112,8 +124,7 @@ exit 0
             info = archive.gettarinfo(str(path), arcname=f'link-vpn-{VERSION}/' + path.relative_to(ROOT).as_posix())
             info.uid = info.gid = 0
             info.uname = info.gname = 'root'
-            with path.open('rb') as stream:
-                archive.addfile(info, stream)
+            add_source_file(archive, path, info)
     names = [stem + '.deb', source.name]
     checksums = ''.join(hashlib.sha256((output / name).read_bytes()).hexdigest() + '  ' + name + '\n' for name in names)
     write(output / 'SHA256SUMS', checksums)

@@ -65,8 +65,8 @@ class HeadlessCLITests(unittest.TestCase):
             self.assertEqual(run.call_args.args[0], ['/usr/bin/systemctl', 'enable', '--now', cli.UNIT])
             self.assertNotIn('shell', run.call_args.kwargs)
 
-    def test_unloaded_unit_does_not_block_first_start_restart_or_enable(self):
-        for action in ['start', 'restart', 'enable']:
+    def test_unloaded_unit_does_not_block_first_start_or_enable(self):
+        for action in ['start', 'enable']:
             with self.subTest(action=action):
                 results = [subprocess.CompletedProcess([], 1), subprocess.CompletedProcess([], 0)]
                 with patch.object(cli, 'require_root'), patch.object(cli, 'check_configured'), patch.object(cli.subprocess, 'run', side_effect=results) as run:
@@ -78,6 +78,31 @@ class HeadlessCLITests(unittest.TestCase):
                     if action == 'enable':
                         expected.append('--now')
                     self.assertEqual(run.call_args_list[1].args[0], expected + [cli.UNIT])
+
+    def test_restart_cancels_pending_retry_and_clears_its_window(self):
+        results = [subprocess.CompletedProcess([], 0)] * 4
+        with patch.object(cli, 'require_root'), patch.object(cli, 'check_configured'), patch.object(cli.subprocess, 'run', side_effect=results) as run:
+            self.assertEqual(cli.main(['restart']), 0)
+            self.assertEqual([call.args[0][1:] for call in run.call_args_list], [
+                ['stop', cli.UNIT], ['reset-failed', cli.UNIT],
+                ['clean', '--what=runtime', cli.UNIT], ['start', cli.UNIT],
+            ])
+
+    def test_restart_does_not_start_again_if_retry_cleanup_failed(self):
+        results = [subprocess.CompletedProcess([], status) for status in (0, 0, 5)]
+        with patch.object(cli, 'require_root'), patch.object(cli, 'check_configured'), patch.object(cli.subprocess, 'run', side_effect=results) as run:
+            self.assertEqual(cli.main(['restart']), 5)
+            self.assertEqual(run.call_count, 3)
+
+    def test_stop_and_disable_clear_the_retry_window_without_restarting(self):
+        result = subprocess.CompletedProcess([], 0)
+        for action, stop_args in [('stop', ['stop']), ('disable', ['disable', '--now'])]:
+            with self.subTest(action=action), patch.object(cli, 'require_root'), patch.object(cli.subprocess, 'run', return_value=result) as run:
+                self.assertEqual(cli.main([action]), 0)
+                self.assertEqual([call.args[0][1:] for call in run.call_args_list], [
+                    [*stop_args, cli.UNIT], ['reset-failed', cli.UNIT],
+                    ['clean', '--what=runtime', cli.UNIT],
+                ])
 
     def test_actual_start_failure_is_returned_after_failed_reset(self):
         results = [subprocess.CompletedProcess([], 1), subprocess.CompletedProcess([], 5)]

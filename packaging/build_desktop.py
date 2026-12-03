@@ -11,7 +11,7 @@ import sys
 import tarfile
 import tempfile
 
-from build_server import ROOT, source_files, write
+from build_server import ROOT, add_source_file, needs_lf, source_files, write
 
 VERSION = '0.2.3'
 
@@ -21,8 +21,7 @@ def add_path(archive, path, name):
     info.uid = info.gid = 0
     info.uname = info.gname = 'root'
     if path.is_file():
-        with path.open('rb') as stream:
-            archive.addfile(info, stream)
+        add_source_file(archive, path, info)
     else:
         archive.addfile(info)
 
@@ -49,9 +48,14 @@ def build(output, go):
             if source.is_symlink() or not source.is_file() or ROOT not in source.resolve().parents:
                 raise RuntimeError('Invalid desktop payload path: ' + relative)
             target = stage / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, target)
-            target.chmod(0o755 if relative in {'install.py', 'system/link-vpn-helper'} else 0o644)
+            mode = 0o755 if relative in {'install.py', 'system/link-vpn-helper'} else 0o644
+            if needs_lf(source):
+                # 校验清单必须基于安装包里的 LF 文件，而不是 Windows 检出副本。
+                write(target, source.read_text(encoding='utf-8'), mode)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
+                target.chmod(mode)
         subprocess.run([sys.executable, '-I', str(stage / 'make_manifest.py')], cwd=stage, check=True)
         if json.loads((stage / 'manifest.json').read_text())['version'] != VERSION:
             raise RuntimeError('Desktop package and manifest versions do not match')

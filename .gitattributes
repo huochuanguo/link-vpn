@@ -1,0 +1,5 @@
+*.py text eol=lf
+*.desktop text eol=lf
+*.policy text eol=lf
+/server/*.service text eol=lf
+/system/link-vpn-helper text eol=lf
