@@ -1,4 +1,4 @@
-// Link VPN: Ubuntu client; see THIRD_PARTY_NOTICES.md for source attribution.
+// Link VPN client core; see THIRD_PARTY_NOTICES.md for source attribution.
 package main
 
 import (
@@ -15,7 +15,6 @@ import (
 	stdlog "log"
 	"net"
 	"os"
-	"os/exec"
 	"os/signal"
 	"strconv"
 	"strings"
@@ -23,17 +22,28 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
-	"unsafe"
 
 	ec "github.com/mythologyli/zju-connect/client/easyconnect"
 	"github.com/mythologyli/zju-connect/internal/certpin"
 	"github.com/mythologyli/zju-connect/internal/ipresource"
-	"golang.org/x/sys/unix"
 )
 
-const interfaceName = "linkvpn0"
+// version is overridden at build time via -X main.version=<VERSION>.
+var version = "dev"
 
 var outputMu sync.Mutex
+
+// emitSink carries one structured event to its consumer: stdout for the
+// desktop and probe modes; service entry points install their own sink.
+var emitSink = defaultEmit
+
+func defaultEmit(fields map[string]any) {
+	_ = json.NewEncoder(os.Stdout).Encode(fields)
+}
+
+func setEmitSink(sink func(map[string]any)) {
+	emitSink = sink
+}
 
 type Request struct {
 	Server      string `json:"server"`
@@ -111,24 +121,30 @@ func normalizeServer(value string) (string, error) {
 }
 
 func emit(event string, fields map[string]any) {
-	if serviceMode && event == "traffic" {
-		return
-	}
 	if fields == nil {
 		fields = map[string]any{}
 	}
 	fields["event"] = event
 	outputMu.Lock()
 	defer outputMu.Unlock()
-	if serviceMode {
-		if event == "connected" {
-			notifySystemd("READY=1\nSTATUS=VPN connected")
-		}
-		if event == "error" && permanentServiceError(fields["code"]) {
-			serviceExitCode = 78
-		}
+	emitSink(fields)
+}
+
+// validateRequest enforces the same field rules on every entry point: the
+// stdin protocol and the Windows service IPC frame share one definition.
+func validateRequest(request *Request) error {
+	var err error
+	request.Server, err = normalizeServer(request.Server)
+	if err != nil {
+		return err
 	}
-	_ = json.NewEncoder(os.Stdout).Encode(fields)
+	if request.Username == "" || len(request.Username) > 256 || request.Password == "" || len(request.Password) > 4096 {
+		return errors.New("credentials required")
+	}
+	if _, err := certpin.Verifier(request.Fingerprint); err != nil {
+		return err
+	}
+	return nil
 }
 
 func readRequest(reader *bufio.Reader) (Request, error) {
@@ -148,14 +164,7 @@ func readRequest(reader *bufio.Reader) (Request, error) {
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return request, errors.New("trailing request data")
 	}
-	request.Server, err = normalizeServer(request.Server)
-	if err != nil {
-		return request, err
-	}
-	if request.Username == "" || len(request.Username) > 256 || request.Password == "" || len(request.Password) > 4096 {
-		return request, errors.New("credentials required")
-	}
-	if _, err := certpin.Verifier(request.Fingerprint); err != nil {
+	if err := validateRequest(&request); err != nil {
 		return request, err
 	}
 	return request, nil
@@ -201,79 +210,6 @@ func probe(gateway string) error {
 	return nil
 }
 
-func dropCapabilities() error {
-	// Linux credentials are per OS thread. The pure-Go runtime must coordinate
-	// every existing thread and thread creation; a single-thread capset is unsafe.
-	if _, _, err := syscall.AllThreadsSyscall6(unix.SYS_PRCTL, unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0, 0); err != 0 {
-		return err
-	}
-	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
-	data := [2]unix.CapUserData{}
-	if _, _, err := syscall.AllThreadsSyscall(unix.SYS_CAPSET, uintptr(unsafe.Pointer(&header)), uintptr(unsafe.Pointer(&data[0])), 0); err != 0 {
-		return err
-	}
-	return nil
-}
-
-func ip(args ...string) error {
-	command := exec.Command("/usr/sbin/ip", args...)
-	command.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C"}
-	// Never forward child output to the GUI; report explicit stage codes instead.
-	return command.Run()
-}
-
-func newTun(address net.IP) (*os.File, error) {
-	if _, err := net.InterfaceByName(interfaceName); err == nil {
-		return nil, errors.New("interface already exists")
-	}
-	file, err := os.OpenFile("/dev/net/tun", os.O_RDWR, 0)
-	if err != nil {
-		return nil, err
-	}
-	ok := false
-	defer func() {
-		if !ok {
-			file.Close()
-		}
-	}()
-	req, err := unix.NewIfreq(interfaceName)
-	if err != nil {
-		return nil, err
-	}
-	req.SetUint16(unix.IFF_TUN | unix.IFF_NO_PI)
-	if err = unix.IoctlIfreq(int(file.Fd()), unix.TUNSETIFF, req); err != nil {
-		return nil, err
-	}
-	if err = ip("address", "add", address.String()+"/32", "dev", interfaceName); err != nil {
-		return nil, err
-	}
-	if err = ip("link", "set", "dev", interfaceName, "mtu", "1400", "up"); err != nil {
-		return nil, err
-	}
-	ok = true
-	return file, nil
-}
-
-func routeAllowed(cidr string, protected []net.IP) bool {
-	_, network, err := net.ParseCIDR(cidr)
-	if err != nil {
-		return false
-	}
-	ones, bits := network.Mask.Size()
-	if bits != 32 || ones == 0 {
-		return false
-	}
-	for _, addr := range protected {
-		if network.Contains(addr) {
-			return false
-		}
-	}
-	if network.Contains(net.ParseIP("127.0.0.1")) || network.IP.IsLoopback() || network.IP.IsMulticast() || network.Contains(net.ParseIP("224.0.0.0")) || network.IP.IsUnspecified() {
-		return false
-	}
-	return true
-}
-
 // Keep diagnostics useful without forwarding raw TLS or protocol errors,
 // which can contain server details or session data.
 func dataFailureReason(err error) string {
@@ -304,9 +240,9 @@ func run(reader *bufio.Reader) error {
 }
 
 func runRequest(parent context.Context, req Request, reader *bufio.Reader, onConnected func()) error {
-	if os.Geteuid() == 0 {
+	if err := platformGuard(); err != nil {
 		emit("error", map[string]any{"code": "isolation_failed"})
-		return errors.New("refusing to run VPN data plane as root")
+		return err
 	}
 	if _, err := net.InterfaceByName(interfaceName); err == nil {
 		emit("error", map[string]any{"code": "interface_in_use"})
@@ -435,12 +371,24 @@ func runRequest(parent context.Context, req Request, reader *bufio.Reader, onCon
 		return err
 	}
 	defer conn.Close()
-	tun, err := newTun(address)
+	tun, err := openTun(address)
 	if err != nil {
 		emit("error", map[string]any{"code": "interface_failed"})
 		return err
 	}
 	defer tun.Close()
+	routes, err := newRoutes(tun)
+	if err != nil {
+		emit("error", map[string]any{"code": "interface_failed"})
+		return err
+	}
+	// Registered after tun.Close, so cleanup runs while the interface and its
+	// routes still exist. Failure is reported but never blocks teardown.
+	defer func() {
+		if err := routes.removeAll(); err != nil {
+			emit("error", map[string]any{"code": "route_cleanup_failed"})
+		}
+	}()
 	addresses, _ := net.InterfaceAddrs()
 	for _, addr := range addresses {
 		if n, ok := addr.(*net.IPNet); ok {
@@ -454,7 +402,7 @@ func runRequest(parent context.Context, req Request, reader *bufio.Reader, onCon
 			skipped++
 			continue
 		}
-		if err := ip("route", "add", cidr, "dev", interfaceName); err != nil {
+		if err := routes.track(cidr); err != nil {
 			skipped++
 			continue
 		}
@@ -464,7 +412,7 @@ func runRequest(parent context.Context, req Request, reader *bufio.Reader, onCon
 		emit("error", map[string]any{"code": "no_routes"})
 		return errors.New("no routes installed")
 	}
-	if err := dropCapabilities(); err != nil {
+	if err := finishPrivilegeSetup(); err != nil {
 		emit("error", map[string]any{"code": "privilege_drop_failed"})
 		return err
 	}
@@ -473,7 +421,11 @@ func runRequest(parent context.Context, req Request, reader *bufio.Reader, onCon
 	if onConnected != nil {
 		onConnected()
 	}
-	emit("connected", map[string]any{"address": address.String(), "routes": count, "skipped_routes": skipped, "interface": interfaceName, "legacy": !modern, "dns_available": dns != "", "capabilities": "dropped", "uid": os.Geteuid(), "icmp_rules": icmpRules, "legacy_ping_compat": !modern && icmpRules == 0})
+	connected := map[string]any{"address": address.String(), "routes": count, "skipped_routes": skipped, "interface": interfaceName, "legacy": !modern, "dns_available": dns != "", "icmp_rules": icmpRules, "legacy_ping_compat": !modern && icmpRules == 0}
+	for key, value := range securityFields() {
+		connected[key] = value
+	}
+	emit("connected", connected)
 	var sent, received, filtered atomic.Uint64
 	type dataFailure struct{ stage, reason string }
 	failures := make(chan dataFailure, 2)
@@ -550,8 +502,8 @@ func main() {
 			os.Exit(1)
 		}
 	}()
-	if len(os.Args) == 2 && os.Args[1] == "--service" {
-		os.Exit(serviceMain())
+	if code, handled := runPlatformServiceArgs(os.Args); handled {
+		os.Exit(code)
 	}
 	if len(os.Args) == 3 && os.Args[1] == "--probe" {
 		if err := probe(os.Args[2]); err != nil {

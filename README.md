@@ -4,16 +4,17 @@ Link VPN 是独立的 VPN 客户端，服务器地址由用户填写，不内置
 
 | 版本 | 适用环境 | 使用方式 | 分发格式 |
 | --- | --- | --- | --- |
-| Desktop 0.3.8 | Ubuntu 24.04，amd64/x86_64，图形桌面 | GTK 界面、系统密钥环；关闭窗口即断开 | 带已编译核心的 `.tar.gz` 安装包 |
-| Server 0.3.8 | Ubuntu 22.04 / 24.04，amd64/x86_64，systemd 249+ | 命令行、加密凭据、后台运行、可选开机自启 | `.deb` 安装包 |
+| Desktop 0.4.0 | Ubuntu 24.04，amd64/x86_64，图形桌面 | GTK 界面、系统密钥环；关闭窗口即断开 | 带已编译核心的 `.tar.gz` 安装包 |
+| Server 0.4.0 | Ubuntu 22.04 / 24.04，amd64/x86_64，systemd 249+ | 命令行、加密凭据、后台运行、可选开机自启 | `.deb` 安装包 |
+| Windows 0.4.0 | Windows 10/11 x64 | WPF 界面 + 系统服务；按需启动服务，关闭窗口即断开 | Inno Setup 安装包 `.exe` |
 
-Server 版也是用来访问内网的 VPN **客户端**，不会把机器变成供其他设备接入的 VPN 服务端或共享网关。Ubuntu 22.04 目前适配的是 Server 版；桌面版使用较新的 libadwaita 控件，不能据此视为已支持 22.04。
+Server 版也是用来访问内网的 VPN **客户端**，不会把机器变成供其他设备接入的 VPN 服务端或共享网关。Ubuntu 22.04 目前适配的是 Server 版；桌面版使用较新的 libadwaita 控件，不能据此视为已支持 22.04。Windows 版的安装、安全模型与验证清单见 [WINDOWS.md](WINDOWS.md)。
 
-**下载预编译版本**：[Link VPN v0.3.8](https://github.com/huochuanguo/link-vpn/releases/tag/v0.3.8)。Desktop 和 Server 使用同一个版本号与 GitHub Release，按环境下载对应的安装包；两者共用一份完整源码和 `SHA256SUMS`。
+**下载预编译版本**：[Link VPN v0.4.0](https://github.com/huochuanguo/link-vpn/releases/tag/v0.4.0)。三个版本使用同一个版本号与 GitHub Release，按环境下载对应的安装包；共用一份完整源码和 `SHA256SUMS`。
 
 ## 一、从源码打包
 
-以下命令均在仓库根目录执行。打包需要 **Go 1.26 或更新版本、Python 3.10+**；Server 的 `.deb` 构建还需要 `dpkg-deb`（Ubuntu 通常已提供）。目标机器使用预编译安装包时不需要 Go。
+以下命令均在仓库根目录执行。打包需要 **Go 1.26 或更新版本、Python 3.10+**；Server 的 `.deb` 构建还需要 `dpkg-deb`（Ubuntu 通常已提供）；Windows 安装包的构建需要 **.NET SDK 10+ 与 Inno Setup 6**，且只能在 Windows 上执行（见下文）。目标机器使用预编译安装包时不需要 Go。
 
 ```bash
 go version
@@ -24,7 +25,7 @@ Ubuntu 软件源中的默认 Go 版本可能不满足要求，请先安装符合
 
 ### 打包统一发布版本
 
-根目录的 `VERSION` 是两个安装包的版本来源。统一发布时执行：
+根目录的 `VERSION` 是全部安装包的版本来源。统一发布时执行：
 
 ```bash
 python3 packaging/build_release.py --output dist/release
@@ -32,13 +33,13 @@ python3 packaging/build_release.py --output dist/release
 
 ```text
 dist/release/
-├── link-vpn-desktop_0.3.8_ubuntu24.04_amd64.tar.gz
-├── link-vpn-server_0.3.8_amd64.deb
-├── link-vpn-0.3.8-source.tar.gz
+├── link-vpn-desktop_0.4.0_ubuntu24.04_amd64.tar.gz
+├── link-vpn-server_0.4.0_amd64.deb
+├── link-vpn-0.4.0-source.tar.gz
 └── SHA256SUMS
 ```
 
-将这四个文件上传至同一个 `v0.3.8` Release。如只需构建一个客户端，可使用下面的单独打包命令。
+将这四个文件上传至同一个 `v0.4.0` Release。如只需构建一个客户端，可使用下面的单独打包命令。在具备 Windows 工具链的机器上，`python3 packaging/build_release.py --windows` 会额外生成 Windows 安装器并纳入 `SHA256SUMS`。
 
 ### 单独打包桌面客户端
 
@@ -50,8 +51,8 @@ python3 packaging/build_desktop.py --output dist/desktop
 
 ```text
 dist/desktop/
-├── link-vpn-desktop_0.3.8_ubuntu24.04_amd64.tar.gz
-├── link-vpn-desktop-0.3.8-source.tar.gz
+├── link-vpn-desktop_0.4.0_ubuntu24.04_amd64.tar.gz
+├── link-vpn-desktop-0.4.0-source.tar.gz
 └── SHA256SUMS
 ```
 
@@ -69,12 +70,30 @@ python3 packaging/build_server.py --output dist/server
 
 ```text
 dist/server/
-├── link-vpn-server_0.3.8_amd64.deb
-├── link-vpn-0.3.8-source.tar.gz
+├── link-vpn-server_0.4.0_amd64.deb
+├── link-vpn-0.4.0-source.tar.gz
 └── SHA256SUMS
 ```
 
 这些脚本只负责构建和打包，不代替下文的测试。发布文件均不应包含账号、密码、个人连接配置、主密钥或日志。
+
+### 单独打包 Windows 安装器
+
+在 Windows 上执行（仓库根目录）。需要 .NET SDK 10+ 与 Inno Setup 6（`winget install JRSoftware.InnoSetup`）：
+
+```powershell
+python packaging\build_windows.py --output dist\windows
+```
+
+生成以下文件：
+
+```text
+dist/windows/
+├── LinkVPN-0.4.0-setup-x64.exe
+└── SHA256SUMS
+```
+
+脚本以 `CGO_ENABLED=0` 交叉编译 windows/amd64 核心并注入版本号，`dotnet publish` 自包含目录式发布 WPF 界面，校验 `packaging/vendor/wintun-0.14.1.dll` 的 SHA-256（与官方渠道不一致即失败），再由 Inno Setup 封装。安装、使用、安全模型与真机验证清单见 [WINDOWS.md](WINDOWS.md)。
 
 ### 校验发布文件
 
@@ -102,8 +121,8 @@ sudo apt install python3 python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 \
 将桌面分发压缩包复制到目标机器，在该文件所在目录执行：
 
 ```bash
-tar -xzf link-vpn-desktop_0.3.8_ubuntu24.04_amd64.tar.gz
-cd link-vpn-desktop-0.3.8
+tar -xzf link-vpn-desktop_0.4.0_ubuntu24.04_amd64.tar.gz
+cd link-vpn-desktop-0.4.0
 python3 -I install.py
 ```
 
@@ -151,7 +170,7 @@ python3 -I install.py
 在 `.deb` 所在目录执行：
 
 ```bash
-sudo apt install ./link-vpn-server_0.3.8_amd64.deb
+sudo apt install ./link-vpn-server_0.4.0_amd64.deb
 sudo link-vpn-server configure
 ```
 
@@ -201,10 +220,10 @@ sudo link-vpn-server disable
 
 ### 升级与卸载
 
-从 0.3.1 至 0.3.7 升级到 0.3.8，**无需重新配置账号密码或证书**：
+从 0.3.1 至 0.3.7 升级到 0.4.0，**无需重新配置账号密码或证书**：
 
 ```bash
-sudo apt install ./link-vpn-server_0.3.8_amd64.deb
+sudo apt install ./link-vpn-server_0.4.0_amd64.deb
 sudo link-vpn-server restart
 ```
 
@@ -239,6 +258,7 @@ sudo journalctl -u link-vpn-server.service -n 50 --no-pager
 - 当前内网数据只支持 IPv4，使用服务端授权路由。隧道按网关规则匹配 TCP、UDP 和 ICMP，兼容隧道的标准 `ping` 按上述规则处理；不转发 IPv4 分片。默认路由、系统 DNS 保留不变，不设置全局代理，也不添加 IP 转发或 NAT。远程服务器首次接入后应检查管理连接；与现有网络冲突的内网路由需要结合实际环境处理。
 - 认证、令牌及隧道的 TLS 连接核验固定的 SHA-256 指纹和证书有效期；HTTP 控制通道最低 TLS 1.2，禁止自动跳转。首次探测到的指纹不等于已独立核验服务器身份。
 - 桌面密码存入 Secret Service，普通配置位于 `~/.config/link-vpn/profiles.json`，文件 0600、目录 0700，只保存白名单元数据。
+- Windows 配置与密码位于 `%LOCALAPPDATA%\LinkVPN`：密码为 DPAPI 当前用户加密块，仅同用户进程可解；数据面在 LocalSystem 服务内运行，普通用户只有服务的查询与启动权限；界面与服务的身份核验和威胁模型见 [WINDOWS.md](WINDOWS.md)。
 - Server 的 `/etc/link-vpn-server/connection.cred` 使用 AES-256-GCM 加密，随机 256 位主密钥为同目录下的 `master.key`；两个文件 0600、目录 0700，均归 root 所有。systemd `LoadCredential` 将二者交给动态普通用户核心，在内存中解密。篡改、错误密钥和不受支持的格式会被拒绝，不回退明文。
 - 密文与主密钥同存本机，拿到二者即可解密；不提供 TPM 或硬件绑定，不能防护 root 失陷或完整磁盘/备份泄露。运行时密码存在内存中。迁移机器应重新配置，或由管理员安全处理两份文件；不要只备份密文后丢失密钥。
 - 核心以动态普通用户运行；配置网卡时仅授予 CAP_NET_ADMIN，随后在所有线程清空有效、许可、继承和环境能力，并阻止进一步提权。停止时关闭非持久网卡并清理附属路由。日志不输出密码、认证令牌或上游原始日志。
@@ -260,6 +280,14 @@ git diff --check
 
 ```bash
 python3 -B -m unittest discover -s tests -p test_server.py -v
+```
+
+Windows 主机上另执行以下检查（核心测试、vet 与界面单元测试）：
+
+```powershell
+go -C core test ./internal/certpin ./client/easyconnect ./cmd/link-core
+go -C core vet ./cmd/link-core
+dotnet test gui/LinkVPN.Client.Tests
 ```
 
 普通用户运行时会跳过需要 root 所有权的凭据测试。在允许用户命名空间的 Linux 上，可用以下方式运行文件权限、Python / Go 加密互通和跨线程权限释放测试，不需要宿主机 root：
@@ -285,10 +313,12 @@ LINK_VPN_SYSTEMD_USER_TEST=1 python3 -B -m unittest discover -s tests -p test_se
 | `core/` | 保留上游协议源码与版权，实际入口为 `cmd/link-core` |
 | `system/` | 桌面版固定命令权限助手及 PolicyKit 配置 |
 | `server/` | 无界面命令行与 systemd 服务 |
+| `gui/` | Windows WPF 界面与单元测试（C# / .NET 10） |
 | `packaging/build_desktop.py` | 桌面安装压缩包、完整对应源码和校验文件 |
 | `packaging/build_server.py` | Server `.deb`、完整对应源码和校验文件 |
+| `packaging/build_windows.py`、`packaging/windows/link-vpn.iss` | Windows 安装器构建与 Inno Setup 脚本 |
 | `make_manifest.py`、`install.py` | 桌面载荷校验清单与安装程序 |
 | `tests/` | 配置、GTK、Server 凭据及首次启动回归测试 |
-| `SERVER.md`、`VALIDATION.md` | 服务器运维细节与实际测试范围 |
+| `SERVER.md`、`WINDOWS.md`、`VALIDATION.md` | 服务器与 Windows 运维细节、实际测试范围 |
 
 Git 仓库只保存源码，不提交生成的 `bin/link-core`、`manifest.json`、`dist/`、安装包、个人配置、密钥或日志。源码沿用 AGPL-3.0，发布、修改及提供网络服务时应遵守相应源码和授权义务。

@@ -1,0 +1,157 @@
+<Window x:Class="LinkVPN.Client.Views.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Link VPN" Width="700" Height="880" MinWidth="500" MinHeight="600"
+        Icon="pack://application:,,,/app.ico"
+        WindowStartupLocation="CenterScreen">
+    <DockPanel FocusVisualStyle="{x:Null}">
+        <Border x:Name="ToastBar" DockPanel.Dock="Bottom" Background="#23272E" CornerRadius="10,10,0,0"
+                Visibility="Collapsed" Padding="16,10" Margin="16,0,16,16">
+            <TextBlock x:Name="ToastText" Foreground="White" TextWrapping="Wrap"/>
+        </Border>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel MaxWidth="640" Margin="28,24,28,28">
+
+                <Grid Margin="0,0,0,20">
+                    <StackPanel>
+                        <TextBlock Text="Link VPN" FontSize="24" FontWeight="SemiBold"/>
+                        <TextBlock Text="VPN 客户端" Foreground="{StaticResource MutedText}" Margin="0,2,0,0"/>
+                    </StackPanel>
+                    <Button Content="关于" HorizontalAlignment="Right" VerticalAlignment="Center"
+                            Style="{StaticResource GhostButton}" Click="About_Click"/>
+                </Grid>
+
+                <Grid Margin="0,0,0,20">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition/>
+                        <ColumnDefinition/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel>
+                        <TextBlock Text="{Binding StatusText}" FontSize="20" FontWeight="SemiBold"/>
+                        <TextBlock Text="{Binding DetailText}" TextWrapping="Wrap" Foreground="{StaticResource SecondaryText}" Margin="0,6,0,0"/>
+                        <TextBlock Text="{Binding TrafficText}" Foreground="{StaticResource SecondaryText}" Margin="0,6,0,0"
+                                   TextWrapping="Wrap"
+                                   FontFamily="{StaticResource MonoFont}" FontSize="12.5"/>
+                    </StackPanel>
+                    <Button Grid.Column="1" Content="{Binding ConnectButtonText}" Width="112" Height="40"
+                            Style="{StaticResource PrimaryButton}" HorizontalAlignment="Right"
+                            VerticalAlignment="Center" IsEnabled="{Binding ConnectEnabled}" Click="Connect_Click"/>
+                </Grid>
+
+                <GroupBox Header="连接" IsEnabled="{Binding FormEnabled}" Margin="0,0,0,16">
+                    <StackPanel>
+                        <Grid Margin="0,0,0,4">
+                            <ComboBox x:Name="ProfileSelector" ItemsSource="{Binding Profiles}"
+                                      SelectedItem="{Binding SelectedProfile}"
+                                      Margin="0,4,200,4" VerticalContentAlignment="Center">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding Name}"/>
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <Button Content="新增" Click="Add_Click"/>
+                                <Button Content="删除" Click="Remove_Click"/>
+                                <Button Content="保存" Click="Save_Click"/>
+                            </StackPanel>
+                        </Grid>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="132"/>
+                                <ColumnDefinition/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="连接名称" Style="{StaticResource FieldLabel}"/>
+                            <TextBox Grid.Column="1" Text="{Binding NameText, UpdateSourceTrigger=PropertyChanged}"/>
+                        </Grid>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="132"/>
+                                <ColumnDefinition/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="服务器地址（可含端口）" Style="{StaticResource FieldLabel}"/>
+                            <TextBox Grid.Column="1" x:Name="ServerInput"
+                                     Text="{Binding ServerText, UpdateSourceTrigger=PropertyChanged}"/>
+                        </Grid>
+                    </StackPanel>
+                </GroupBox>
+
+                <GroupBox Header="登录" IsEnabled="{Binding FormEnabled}" Margin="0,0,0,16">
+                    <StackPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="132"/>
+                                <ColumnDefinition/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="账号" Style="{StaticResource FieldLabel}"/>
+                            <TextBox Grid.Column="1" Text="{Binding UsernameText, UpdateSourceTrigger=PropertyChanged}"
+                                     TextChanged="Username_Changed"/>
+                        </Grid>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="132"/>
+                                <ColumnDefinition/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="密码" Style="{StaticResource FieldLabel}"/>
+                            <PasswordBox Grid.Column="1" x:Name="PasswordInput" Margin="0,4" Padding="6,5"
+                                         VerticalContentAlignment="Center" PasswordChanged="Password_Changed"/>
+                        </Grid>
+                        <CheckBox Content="保存密码到本机" IsChecked="{Binding RememberPassword}" Margin="140,8,0,0"/>
+                        <TextBlock Text="按连接分别保存，使用当前用户的 DPAPI 加密"
+                                   Style="{StaticResource Hint}" Margin="140,4,0,0"/>
+                    </StackPanel>
+                </GroupBox>
+
+                <GroupBox Header="服务器身份" IsEnabled="{Binding FormEnabled}" Margin="0,0,0,16">
+                    <StackPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition/>
+                                <ColumnDefinition/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="{Binding CertTitle}" FontWeight="SemiBold"/>
+                                <TextBlock Text="{Binding CertSubtitle}" Style="{StaticResource Hint}" Margin="0,4,0,0"/>
+                            </StackPanel>
+                            <Button Grid.Column="1" Content="{Binding CertButtonText}" VerticalAlignment="Center"
+                                    Click="Probe_Click"/>
+                        </Grid>
+                        <CheckBox Content="允许兼容隧道" IsChecked="{Binding AllowLegacy}" Margin="0,12,0,0"/>
+                        <TextBlock Text="{Binding LegacySubtitle}" Style="{StaticResource Hint}" Margin="0,4,0,0"/>
+                    </StackPanel>
+                </GroupBox>
+
+                <GroupBox Header="连接检查" Margin="0,0,0,16">
+                    <StackPanel>
+                        <StackPanel Margin="0,0,0,10">
+                            <TextBlock Text="内网路由" FontWeight="SemiBold"/>
+                            <TextBlock Text="{Binding RouteSubtitle}" Style="{StaticResource Hint}" Margin="0,4,0,0"/>
+                        </StackPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="132"/>
+                                <ColumnDefinition/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="测试地址（可选，主机:端口）" Style="{StaticResource FieldLabel}"/>
+                            <TextBox Grid.Column="1" Text="{Binding TestTargetText, UpdateSourceTrigger=PropertyChanged}"/>
+                        </Grid>
+                        <Grid Margin="0,6,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition/>
+                                <ColumnDefinition/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="连通性" FontWeight="SemiBold"/>
+                                <TextBlock Text="{Binding TestSubtitle}" Style="{StaticResource Hint}" Margin="0,4,0,0"/>
+                            </StackPanel>
+                            <Button Grid.Column="1" Content="测试" VerticalAlignment="Center"
+                                    IsEnabled="{Binding TestEnabled}" Click="Test_Click"/>
+                        </Grid>
+                    </StackPanel>
+                </GroupBox>
+
+                <TextBlock Text="{Binding NoteText}" Style="{StaticResource Hint}"/>
+            </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
+</Window>

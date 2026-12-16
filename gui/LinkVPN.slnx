@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="LinkVPN.Client.Tests/LinkVPN.Client.Tests.csproj" />
+  <Project Path="LinkVPN.Client/LinkVPN.Client.csproj" />
+</Solution>

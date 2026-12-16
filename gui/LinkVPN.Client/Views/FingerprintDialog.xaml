@@ -1,0 +1,25 @@
+<Window x:Class="LinkVPN.Client.Views.FingerprintDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="确认服务器身份" Width="540" SizeToContent="Height"
+        Icon="pack://application:,,,/app.ico"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        ResizeMode="NoResize">
+    <StackPanel Margin="22,18,22,18">
+        <TextBlock x:Name="Heading" FontSize="18" FontWeight="SemiBold"/>
+        <TextBlock x:Name="BodyText" TextWrapping="Wrap" Foreground="{StaticResource SecondaryText}" Margin="0,8,0,14"/>
+        <TextBox x:Name="ServerBox" IsReadOnly="True" Margin="0,0,0,10"/>
+        <TextBlock x:Name="FingerprintText" FontFamily="{StaticResource MonoFont}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+        <TextBlock x:Name="ExpiryText" Foreground="{StaticResource SecondaryText}" Margin="0,0,0,4"/>
+        <TextBlock x:Name="SubjectText" TextWrapping="Wrap" Foreground="{StaticResource SecondaryText}" Margin="0,0,0,4"/>
+        <TextBlock x:Name="IssuerText" TextWrapping="Wrap" Foreground="{StaticResource MutedText}" Margin="0,0,0,14"/>
+        <CheckBox x:Name="TrustCheck" Content="已核验指纹，或接受首次信任的风险" Visibility="Collapsed"
+                  Margin="0,0,0,14" Checked="TrustCheck_Changed" Unchecked="TrustCheck_Changed"/>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button x:Name="CancelButton" Content="关闭" Padding="16,6" Click="Cancel_Click"/>
+            <Button x:Name="TrustButton" Content="固定此证书" Padding="16,6" Margin="10,0,0,0"
+                    Style="{StaticResource PrimaryButton}"
+                    IsEnabled="False" Visibility="Collapsed" Click="Trust_Click"/>
+        </StackPanel>
+    </StackPanel>
+</Window>

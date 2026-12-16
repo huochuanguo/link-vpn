@@ -32,3 +32,9 @@ coverage.xml
 *.swp
 *.tmp
 .DS_Store
+
+# .NET / Windows build output
+[Bb]in/
+[Oo]bj/
+*.exe
+*.user

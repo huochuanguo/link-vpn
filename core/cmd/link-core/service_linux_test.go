@@ -2,17 +2,20 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -192,20 +195,22 @@ func TestSystemdReadyNotification(t *testing.T) {
 	}
 }
 
-func TestServiceSuppressesTrafficAndStopsRetryingUntrustedIdentity(t *testing.T) {
-	previousMode, previousExit := serviceMode, serviceExitCode
+func TestServiceEmitSuppressesTrafficAndStopsRetryingUntrustedIdentity(t *testing.T) {
+	previousExit := serviceExitCode
 	previousOutput := os.Stdout
+	previousSink := emitSink
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
 		os.Stdout = previousOutput
-		serviceMode, serviceExitCode = previousMode, previousExit
+		serviceExitCode = previousExit
+		emitSink = previousSink
 		reader.Close()
 		writer.Close()
 	}()
-	serviceMode, serviceExitCode, os.Stdout = true, 1, writer
+	serviceExitCode, os.Stdout, emitSink = 1, writer, serviceEmit
 	emit("traffic", map[string]any{"sent": 42})
 	emit("error", map[string]any{"code": "certificate_changed"})
 	writer.Close()
@@ -215,5 +220,114 @@ func TestServiceSuppressesTrafficAndStopsRetryingUntrustedIdentity(t *testing.T)
 	}
 	if permanentServiceError("resolve_failed") || permanentServiceError("connection_lost") || !permanentServiceError("authentication_failed") {
 		t.Fatal("incorrect retry policy")
+	}
+}
+
+func TestServiceRetryKeepsWindowUntilConnected(t *testing.T) {
+	path := setupRetryTest(t)
+	synctest.Test(t, func(t *testing.T) {
+		failure := errors.New("synthetic connection failure")
+		fail := func(func()) error {
+			time.Sleep(10 * time.Second)
+			return failure
+		}
+		ctx := context.Background()
+		if code := runServiceConnection(ctx, fail); code != 1 {
+			t.Fatalf("initial failure exit=%d", code)
+		}
+		until := time.Now().Add(serviceRetryWindow)
+		assertRetryState(t, path, until, 0)
+		time.Sleep(serviceRestartDelay)
+		if code := runServiceConnection(ctx, fail); code != 1 {
+			t.Fatalf("first retry exit=%d", code)
+		}
+		assertRetryState(t, path, until, 1)
+		time.Sleep(serviceRestartDelay)
+		secondBoot := time.Now()
+		code := runServiceConnection(ctx, func(connected func()) error {
+			if elapsed := time.Since(secondBoot); elapsed != 30*time.Second {
+				t.Fatalf("second retry supplemental wait=%v", elapsed)
+			}
+			assertRetryState(t, path, until, 2)
+			connected()
+			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("ready connection did not clear retry state: %v", err)
+			}
+			time.Sleep(2 * time.Hour)
+			return failure
+		})
+		if code != 1 {
+			t.Fatalf("connection lost exit=%d", code)
+		}
+		assertRetryState(t, path, time.Now().Add(serviceRetryWindow), 0)
+	})
+}
+
+func TestServiceRetryExpirationStopsWithoutConnecting(t *testing.T) {
+	path := setupRetryTest(t)
+	state := serviceRetryState{Until: time.Now().Add(time.Minute), Attempts: 3}
+	if err := writeServiceRetry(path, state); err != nil {
+		t.Fatal(err)
+	}
+	code := runServiceConnection(context.Background(), func(func()) error {
+		t.Fatal("attempted a connection after waiting beyond the deadline")
+		return nil
+	})
+	if code != serviceRetryStopped {
+		t.Fatalf("exhausted retry exit=%d", code)
+	}
+}
+
+func TestServiceRetryCanBeCanceledDuringBackoff(t *testing.T) {
+	path := setupRetryTest(t)
+	synctest.Test(t, func(t *testing.T) {
+		state := serviceRetryState{Until: time.Now().Add(serviceRetryWindow), Attempts: 3}
+		if err := writeServiceRetry(path, state); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() {
+			time.Sleep(time.Second)
+			cancel()
+		}()
+		code := runServiceConnection(ctx, func(func()) error {
+			t.Fatal("attempted a connection after cancellation")
+			return nil
+		})
+		if code != 0 {
+			t.Fatalf("canceled retry exit=%d", code)
+		}
+		assertRetryState(t, path, state.Until, state.Attempts)
+	})
+}
+
+func TestServiceRetryKeepsExistingPermanentExit(t *testing.T) {
+	setupRetryTest(t)
+	code := runServiceConnection(context.Background(), func(func()) error {
+		emit("error", map[string]any{"code": "authentication_failed"})
+		return errors.New("synthetic login failure")
+	})
+	if code != 78 {
+		t.Fatalf("authentication failure exit=%d, want 78", code)
+	}
+}
+
+func setupRetryTest(t *testing.T) string {
+	t.Helper()
+	previousExit := serviceExitCode
+	t.Cleanup(func() { serviceExitCode = previousExit })
+	serviceExitCode = 1
+	dir := t.TempDir()
+	t.Setenv("RUNTIME_DIRECTORY", dir)
+	t.Setenv("NOTIFY_SOCKET", "")
+	return filepath.Join(dir, "retry.json")
+}
+
+func assertRetryState(t *testing.T, path string, until time.Time, attempts int) {
+	t.Helper()
+	actual, err := readServiceRetry(path)
+	if err != nil || !actual.Until.Equal(until) || actual.Attempts != attempts {
+		t.Fatalf("retry state=%+v, error=%v, want until=%v attempts=%d", actual, err, until, attempts)
 	}
 }

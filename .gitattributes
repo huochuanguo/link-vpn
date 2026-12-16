@@ -1,6 +1,9 @@
 *.py text eol=lf
 *.desktop text eol=lf
 *.policy text eol=lf
+*.iss text eol=lf
+*.ps1 text eol=lf
 /server/*.service text eol=lf
 /system/link-vpn-helper text eol=lf
 /VERSION text eol=lf
+/packaging/vendor/*.dll binary

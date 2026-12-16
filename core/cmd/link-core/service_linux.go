@@ -22,25 +22,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-var serviceMode bool
 var serviceExitCode = 1
 
 // Versioned envelope shared with server/cli.py. The version is authenticated
 // as additional data; there is no unencrypted or legacy-format fallback.
 const credentialMagic = "LVPNCRED\x01"
 const maxServiceCredential = 12000 + len(credentialMagic) + 12 + 16
-
-// Certificate, configuration and login failures require an operator's decision.
-// Do not repeatedly submit a bad password or silently trust a new certificate.
-func permanentServiceError(code any) bool {
-	switch code {
-	case "invalid_request", "isolation_failed", "certificate_changed", "certificate_expired",
-		"legacy_confirmation_required", "authentication_failed", "interface_in_use",
-		"interface_failed", "no_routes", "privilege_drop_failed":
-		return true
-	}
-	return false
-}
 
 // systemd may keep a credential root-owned and grant read access to its
 // DynamicUser with a POSIX ACL. stat reports the ACL mask as the group mode
@@ -163,8 +150,24 @@ func notifySystemd(message string) {
 	_, _ = connection.Write([]byte(message))
 }
 
+// serviceEmit keeps the journal free of per-second traffic events, reports
+// readiness to systemd, and latches the permanent-error exit code.
+func serviceEmit(fields map[string]any) {
+	event, _ := fields["event"].(string)
+	if event == "traffic" {
+		return
+	}
+	if event == "connected" {
+		notifySystemd("READY=1\nSTATUS=VPN connected")
+	}
+	if event == "error" && permanentServiceError(fields["code"]) {
+		serviceExitCode = 78
+	}
+	defaultEmit(fields)
+}
+
 func serviceMain() int {
-	serviceMode = true
+	setEmitSink(serviceEmit)
 	req, err := readServiceRequest(os.Getenv("CREDENTIALS_DIRECTORY"))
 	if err != nil {
 		emit("error", map[string]any{"code": "invalid_request"})
@@ -174,6 +177,14 @@ func serviceMain() int {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer cancel()
 	return runServiceConnection(ctx, func(connected func()) error { return runRequest(ctx, req, nil, connected) })
+}
+
+// runPlatformServiceArgs recognizes the systemd service entry point.
+func runPlatformServiceArgs(args []string) (int, bool) {
+	if len(args) == 2 && args[1] == "--service" {
+		return serviceMain(), true
+	}
+	return 0, false
 }
 
 func runServiceConnection(ctx context.Context, connect func(connected func()) error) int {
@@ -187,7 +198,8 @@ func runServiceConnection(ctx context.Context, connect func(connected func()) er
 		return serviceRetryStateFailure()
 	}
 	initial := state.Until.IsZero()
-	wait, allowed := state.plan(time.Now())
+	// systemd 已在两次进程启动之间等待 serviceRestartDelay，这里只补足剩余间隔。
+	wait, allowed := state.plan(time.Now(), serviceRestartDelay)
 	if !allowed {
 		return serviceRetryExhausted(state.Attempts)
 	}

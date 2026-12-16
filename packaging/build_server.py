@@ -27,22 +27,30 @@ def source_files():
     # Explicit source roots; never walk user configuration, .git, build caches,
     # binaries or unrelated files from the surrounding workspace.
     top = ['.gitattributes', '.gitignore', 'LICENSE', 'README.md', 'SERVER.md', 'THIRD_PARTY_NOTICES.md',
-           'VALIDATION.md', 'install.py', 'make_manifest.py', 'Link VPN.desktop', 'VERSION']
+           'VALIDATION.md', 'WINDOWS.md', 'install.py', 'make_manifest.py', 'Link VPN.desktop', 'VERSION']
     paths = [ROOT / name for name in top]
-    for directory in ['core', 'ui', 'system', 'tests', 'server', 'packaging']:
+    for directory in ['core', 'ui', 'system', 'tests', 'server', 'packaging', 'gui']:
         paths.extend((ROOT / directory).rglob('*'))
     for path in sorted(set(paths)):
         if path.is_symlink():
             raise RuntimeError('Source archive cannot contain symlinks: ' + str(path))
-        if not path.is_file() or '__pycache__' in path.parts or '.git' in path.parts or path.suffix in {'.pyc', '.log', '.cred', '.deb'}:
+        if not path.is_file() or '__pycache__' in path.parts or '.git' in path.parts \
+                or 'bin' in path.parts or 'obj' in path.parts \
+                or path.suffix in {'.pyc', '.log', '.cred', '.deb', '.exe'}:
             continue
-        if path not in [ROOT / name for name in top] and path.suffix not in {'.go', '.py', '.md', '.yml', '.yaml', '.png', '.plist', '.policy', '.service'} and path.name not in {'LICENSE', 'Dockerfile', 'go.mod', 'go.sum', '.gitignore', 'config.toml.example', 'link-vpn-helper'}:
+        is_top = path in [ROOT / name for name in top]
+        # vendor 目录整体入档：wintun.dll 与许可文本是分发的一部分，源码归档需可审计。
+        is_vendor = ROOT.joinpath('packaging', 'vendor') in path.parents
+        if not is_top and not is_vendor \
+                and path.suffix not in {'.go', '.py', '.md', '.yml', '.yaml', '.png', '.plist', '.policy', '.service',
+                                        '.cs', '.csproj', '.xaml', '.slnx', '.iss', '.ps1'} \
+                and path.name not in {'LICENSE', 'Dockerfile', 'go.mod', 'go.sum', '.gitignore', 'config.toml.example', 'link-vpn-helper'}:
             continue
         yield path
 
 
 def needs_lf(path):
-    return path.suffix in {'.py', '.service', '.desktop', '.policy'} or path.name in {'link-vpn-helper', 'VERSION'}
+    return path.suffix in {'.py', '.service', '.desktop', '.policy', '.iss', '.ps1'} or path.name in {'link-vpn-helper', 'VERSION'}
 
 
 def add_source_file(archive, path, info):

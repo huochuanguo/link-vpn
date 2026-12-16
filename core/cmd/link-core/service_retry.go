@@ -16,6 +16,18 @@ const (
 	serviceRetryStopped  = 75
 )
 
+// Certificate, configuration and login failures require an operator's decision.
+// Do not repeatedly submit a bad password or silently trust a new certificate.
+func permanentServiceError(code any) bool {
+	switch code {
+	case "invalid_request", "isolation_failed", "certificate_changed", "certificate_expired",
+		"legacy_confirmation_required", "authentication_failed", "interface_in_use",
+		"interface_failed", "no_routes", "privilege_drop_failed":
+		return true
+	}
+	return false
+}
+
 // 仅保留本轮重连的截止时间和次数，不保存连接地址或凭据。
 type serviceRetryState struct {
 	Until    time.Time `json:"until"`
@@ -54,14 +66,15 @@ func writeServiceRetry(path string, state serviceRetryState) error {
 	return os.Rename(file.Name(), path)
 }
 
-func (state serviceRetryState) plan(now time.Time) (wait time.Duration, allowed bool) {
+func (state serviceRetryState) plan(now time.Time, restartDelay time.Duration) (wait time.Duration, allowed bool) {
 	if state.Until.IsZero() {
 		return 0, true
 	}
-	// systemd 已在两次进程启动之间等待 30 秒，这里只补足剩余间隔。
 	intervals := [...]time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 5 * time.Minute}
 	interval := intervals[min(state.Attempts, len(intervals)-1)]
-	wait = interval - serviceRestartDelay
+	// systemd 在两次进程启动之间已等待 restartDelay，这里只补足剩余间隔；
+	// Windows 进程内重试传 0，自行等待完整间隔。
+	wait = interval - restartDelay
 	return wait, now.Add(wait).Before(state.Until)
 }
 

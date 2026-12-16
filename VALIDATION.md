@@ -1,5 +1,26 @@
 # Link VPN 验证记录
 
+## Windows 0.4.0：Windows 客户端首次实现与打包（2026-12-09）
+
+Windows 11 Home China（build 26300）x64 本机，Go 1.26.3、.NET SDK 10.0.405、Inno Setup 6.7.3、Python 3.13。本轮完成 Windows 客户端（WPF 界面 + LocalSystem 服务）开发与首次打包；未连接真实 Sangfor 网关。
+
+- 双平台编译门禁：`GOOS=linux` 与 `GOOS=windows` 的 `go vet ./cmd/link-core` 均通过；`go test -count=1 ./internal/certpin ./client/easyconnect ./cmd/link-core` 三个包在 Windows 主机全部通过（含新增命名管道协议测试）。
+- 管道协议测试排查发现：管道 SD 显式指定 `O:SY`（SYSTEM 属主）时，非管理员进程创建管道会报 "This security ID may not be assigned as the owner of this object"。生产环境服务以 SYSTEM 运行不受影响，但测试与任何非特权重建场景都会失败。已移除属主字段、仅保留 DACL：防仿冒由 `Global\` 命名空间本身承担（仅 SYSTEM/管理员持有 SeCreateGlobalPrivilege），DACL 仍只允许普通用户连接/读/写。修复后管道协议测试全部通过。
+- 界面单元测试 `dotnet test gui/LinkVPN.Client.Tests`：91/91 通过，覆盖消息模式管道读写边界（连续 3 写 = 3 次独立读）、并发读写无死锁、握手身份校验（服务名/版本不符即拒绝）、DPAPI 加解密往返、服务器地址规范化与 Python 版一致、配置原子写、界面状态机、探针缺少核心二进制时的独立报错、含数字字段的真实证书行解析、管道中断时连接路径只报告不崩溃，以及用户名未实际变化时不清空已输密码（真机反馈：检查证书后密码消失）。
+- 真机排查修复（2026-12-09 晚）：核心 certificate 事件的 `tls_version`/`cipher` 为 JSON 数字，ProbeClient 的 ReadString 对其调用 `GetString()` 抛 InvalidOperationException，被防御性异常过滤吞为 null，导致探针在所有服务器上必败。隔离复现程序（直接引用客户端工程调用 ProbeClient）确认修复前后差异；修复后复现程序对真实服务器返回正确指纹。已按节点类型读取并补回归测试。
+- 真机排查修复第二轮（2026-12-09 深夜）：点击"连接"后窗口崩溃。WER 堆栈为握手写入抛 `IOException: Pipe is broken` 且未被捕获。根因两层：① 服务端 `serveClient` 在读到第一帧之前调用 `ImpersonateNamedPipeClient`，而 Win32 规定只有从管道读过数据之后才允许模拟客户端（错误信息即 "Unable to impersonate using a named pipe until data has been read from that pipe"），于是所有客户端连接都被服务立即关闭；既有单测全部把 `sidFunc` 替换为桩函数，该顺序错误从未暴露。已改为读到 hello 帧后再模拟并完成 TOFU 绑定，新增 `ipc_identity_failed` 错误码与界面文案，并补一条走真实 `sidFunc` 的回归测试。② 界面连接路径未捕获管道 IO 异常，未处理异常使 WPF 进程崩溃（WER 两条 APPCRASH 记录）；连接路径两处补 `IOException` 分支，App 增加全局 `DispatcherUnhandledException` 兜底（弹窗提示、窗口继续运行）。
+- 自包含发布界面冒烟测试：`LinkVPN.exe`（win-x64 self-contained）启动后主窗口 "Link VPN" 正常创建且响应；测试进程与临时目录已清理。
+- 真机探针验证：用户真实服务器（地址不纳入源码记录）经 CLI `--probe` 返回 certificate 事件（Sangfor 自签证书、`legacy_required=true`），证明探针路径与网络可用。首次真机界面报握手失败，原因是界面直接运行于仓库 bin 的 publish 目录、同目录没有 `link-core.exe`；ProbeClient 原将其混入通用 probe_failed。已改为独立 `CoreMissingException` 与专门提示，安装包随之后重建。
+- 打包产物 `dist/windows/LinkVPN-0.4.0-setup-x64.exe` 与 `SHA256SUMS` 已生成（校验值见 SHA256SUMS）。核心以 `CGO_ENABLED=0 GOOS=windows GOARCH=amd64` 交叉编译并注入版本号；界面为 `dotnet publish` 自包含目录式发布；`packaging/vendor/wintun-0.14.1.dll` 的 SHA-256 与官方渠道固定值一致。
+- 界面与安装器打磨（2026-12-09 晚）：真机反馈界面陈旧、安装向导英文、无图标。完成三项改进：① WPF 界面全面现代化（浅灰背景、白色卡片、圆角控件、主题色按钮、Segoe UI Variable 字体），新增 `Themes/Modern.xaml` 统一样式字典；② 生成多尺寸 ICO 图标（16–256px，蓝色圆角方块+白色锁形），嵌入 exe、窗口标题栏与任务栏，安装包快捷方式与卸载图标同步；③ 安装向导翻译为简体中文（`packaging/windows/zh_CN.isl`，覆盖 Inno Setup 全部 408 条消息），注册服务与卸载询问等自定义提示也本地化。下拉框显示类型名而非配置名，根因是自定义模板未正确处理 `DisplayMemberPath`；改用显式 `ItemTemplate` 后显示正确。
+- 安装脚本：一次 UAC 注册服务（`--windows-service install`），升级先优雅停止服务避免文件锁定，卸载询问是否一并删除 `%LOCALAPPDATA%\LinkVPN`。
+- 真机排查第一轮（2026-12-10，初步结论已被实机数据推翻）：用户反馈"显示已连接，但授权的内网网页资源不可达"。第一轮假设是 on-link 路由在 wintun 上无法投递（ARP 黑洞），曾按上游惯例把 `tun_windows.go` 的路由改为以隧道 IP 为下一跳。随后实机取证推翻该假设：`Find-NetRoute` 显示路由决策正确选中虚拟网卡；虚拟网卡 NDIS 统计证实 ICMP 与 TCP 包均经 on-link 路由投递到 wintun（该适配器为 NOARP，协议栈为 on-link 目标建立 Permanent 邻居项，无需 ARP）；"下一跳=适配器自身地址"也会被协议栈规范化回 on-link。该改动已回滚，恢复增删参数一致，避免清理时与规范化后的下一跳不匹配。本轮保留的改动：界面连接后显示跳过路由条数。
+- 真机排查第二轮（2026-12-10，定位到真实 blocker）：机器上装有官方 Sangfor EasyConnect 客户端的常驻组件——`SangforTcpDrv`/`SangforDnsDrv` 内核驱动（自动启动、运行中）与 `SangforSP`/`SangforPWEx` 服务。对照实验：发往"被官方客户端认领的资源 IP"的 TCP 连接在本机被立即拒绝（`WSAEADDRNOTAVAIL`，SYN 根本不出本机）；发往未被认领的内网地址的 TCP 与 ICMP 均正常投递到虚拟网卡。同时发现我方虚拟网卡上出现针对这些资源 IP 的高度量（256）"Local" 协议 /32 路由——非本项目代码所写（本项目仅写度量 1），时机与官方组件一致。结论：官方隧道未连接时，官方协议栈拒绝资源 IP 的直连 TCP（防泄露），浏览器与界面"测试"因此全部失败，与本项目路由、转发无关。待用户停用/卸载官方客户端后复测；若届时仍不可达，以界面流量行（发送/接收/已过滤）数字定位下一环节。
+
+- 真机排查第三轮（2026-12-10，buaa 会话对照）：用户切换到 buaa 连接后内网资源可达（233 条路由），本项目数据面在真机全链路验证通过。对照发现：① 光机所会话断开后，此前被秒拒的资源 IP 不再被拒绝（变为普通无路由不可达），拦截随会话消失；② buaa 会话的虚拟网卡上同样被植入数百条度量 256 的"Local"/32 路由（覆盖多个资源网段，非本项目代码所写），但 buaa 资源未被拦截、正常通过；③ 官方客户端注册表白名单只有光机所资源经官方代理（ea_port）启动的记录，buaa 仅有登录门户页面缓存。修正结论：拒绝拦截是官方组件针对其活跃使用的网关配置（光机所）的防泄露行为，且与第三方客户端的该网关会话相关联；休眠配置的网关不受影响。待用户停用/卸载官方客户端后复测光机所；若届时仍不可达，以界面流量行（发送/接收/已过滤）数字定位下一环节。
+
+尚未验证（需真机与真实网关，清单见 WINDOWS.md 第六节）：安装/升级/卸载全流程、首次连接指纹确认、`route print` 路由断言、内网可达实测、断开清理、断线退避序列、SCM 崩溃重启、密码保存与回填。Linux 侧既有测试红线本轮未改动，发布前在 Ubuntu 端全量执行。
+
 ## 桌面 0.2.2：按网关资源过滤发送流量（2026-11-22）
 
 - 0.2.1 实机连接约 4 秒后，发送通道重建收到网关的结束会话指令。上游代理入口会按网关资源核对目标协议和端口，原 Link VPN TUN 入口只检查源地址和 IPv4 类型，因此可能把同一目标 IP 上不匹配资源的后台流量交给网关。
