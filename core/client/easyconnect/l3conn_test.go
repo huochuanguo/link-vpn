@@ -8,6 +8,26 @@ import (
 	"time"
 )
 
+type gatewayStream struct {
+	net.Conn
+	peer *net.TCPAddr
+}
+
+func (s gatewayStream) RemoteAddr() net.Addr { return s.peer }
+
+func TestL3GatewayIPUsesConnectedPeer(t *testing.T) {
+	stream, peer := net.Pipe()
+	defer peer.Close()
+	addr := &net.TCPAddr{IP: net.ParseIP("192.0.2.23"), Port: 443}
+	conn := &L3Conn{recvConn: gatewayStream{stream, addr}}
+	if !conn.GatewayIP().Equal(addr.IP) {
+		t.Fatal("wrong gateway peer")
+	}
+	if err := conn.Close(); err != nil || conn.GatewayIP() != nil {
+		t.Fatal("closed connection returned a cached peer")
+	}
+}
+
 func TestL3ConnCloseAfterFailedReopen(t *testing.T) {
 	for _, direction := range []string{"receive", "send"} {
 		t.Run(direction, func(t *testing.T) {

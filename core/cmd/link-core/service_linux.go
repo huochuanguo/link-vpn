@@ -74,19 +74,19 @@ func protectedCredentialMode(file *os.File, info os.FileInfo) bool {
 	return err == nil && n == len(acl) && isSystemdCredentialACL(acl[:], uint32(os.Geteuid()))
 }
 
-func readProtectedCredential(directory, name string, limit int) ([]byte, error) {
+func readProtectedFile(directory, name string, limit int) ([]byte, error) {
 	file, err := os.OpenFile(filepath.Join(directory, name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, errors.New("cannot open service credential")
+		return nil, errors.New("cannot open protected file")
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil || !protectedCredentialMode(file, info) {
-		return nil, errors.New("service credential permissions are invalid")
+		return nil, errors.New("protected file permissions are invalid")
 	}
 	data, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
 	if err != nil || len(data) > limit {
-		return nil, errors.New("service credential is too large or unreadable")
+		return nil, errors.New("protected file is too large or unreadable")
 	}
 	return data, nil
 }
@@ -95,14 +95,14 @@ func readServiceRequest(directory string) (Request, error) {
 	if !filepath.IsAbs(directory) {
 		return Request{}, errors.New("systemd credential directory is required")
 	}
-	encrypted, err := readProtectedCredential(directory, "connection.cred", maxServiceCredential)
+	encrypted, err := readProtectedFile(directory, "connection.cred", maxServiceCredential)
 	if err != nil {
 		return Request{}, err
 	}
 	if !bytes.HasPrefix(encrypted, []byte(credentialMagic)) || len(encrypted) < len(credentialMagic)+12+16 {
 		return Request{}, errors.New("service credential format is invalid")
 	}
-	key, err := readProtectedCredential(directory, "master.key", 32)
+	key, err := readProtectedFile(directory, "master.key", 32)
 	if err != nil {
 		return Request{}, err
 	}
@@ -176,7 +176,9 @@ func serviceMain() int {
 	// 退避等待与连接使用同一信号上下文，systemd 停止服务时两者都能取消。
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer cancel()
-	return runServiceConnection(ctx, func(connected func()) error { return runRequest(ctx, req, nil, connected) })
+	return runServiceConnection(ctx, func(state *serviceRetryState, connected func()) error {
+		return runRequest(ctx, req, nil, state, connected)
+	})
 }
 
 // runPlatformServiceArgs recognizes the systemd service entry point.
@@ -187,7 +189,24 @@ func runPlatformServiceArgs(args []string) (int, bool) {
 	return 0, false
 }
 
-func runServiceConnection(ctx context.Context, connect func(connected func()) error) int {
+// 仅 systemd 服务在快速重试结束后重启并转入低频重试。Windows 仍使用原有时间窗口。
+func (state serviceRetryState) planSystemd(now time.Time) (wait time.Duration, restart bool) {
+	if state.Slow {
+		// 切换阶段后的新进程立即尝试一次，后续失败才按半小时退避。
+		if state.Attempts == 0 {
+			return 0, false
+		}
+		return serviceSlowInterval - serviceRestartDelay, false
+	}
+	wait, allowed := state.plan(now, serviceRestartDelay)
+	if !allowed {
+		// 给下一次由 systemd 拉起的新进程预留 RestartSec。
+		return max(0, state.Until.Sub(now)-serviceRestartDelay), true
+	}
+	return wait, false
+}
+
+func runServiceConnection(ctx context.Context, connect func(*serviceRetryState, func()) error) int {
 	runtimeDir := os.Getenv("RUNTIME_DIRECTORY")
 	if !filepath.IsAbs(runtimeDir) {
 		return serviceRetryStateFailure()
@@ -197,58 +216,62 @@ func runServiceConnection(ctx context.Context, connect func(connected func()) er
 	if err != nil {
 		return serviceRetryStateFailure()
 	}
-	initial := state.Until.IsZero()
-	// systemd 已在两次进程启动之间等待 serviceRestartDelay，这里只补足剩余间隔。
-	wait, allowed := state.plan(time.Now(), serviceRestartDelay)
-	if !allowed {
-		return serviceRetryExhausted(state.Attempts)
-	}
+	initial := !state.Slow && state.Until.IsZero()
+	wait, restart := state.planSystemd(time.Now())
 	if wait > 0 {
 		notifySystemd(fmt.Sprintf("EXTEND_TIMEOUT_USEC=%d\nSTATUS=Waiting to retry VPN connection", (wait + serviceStartupBudget).Microseconds()))
-		emit("retry_wait", map[string]any{"attempt": state.Attempts + 1, "seconds": int(wait.Seconds())})
+		emit("retry_wait", map[string]any{"attempt": state.Attempts + 1, "seconds": int(wait.Seconds()), "slow": state.Slow, "restart": restart})
 	}
 	if waitForServiceRetry(ctx, wait) != nil {
 		return 0
 	}
 	now := time.Now()
+	if restart || (!initial && !state.Slow && !now.Before(state.Until)) {
+		// 原子替换本轮状态后退出，由 systemd 重新加载凭据并拉起全新进程。
+		// 不在服务内调用 systemctl，避免与手动停止竞争或额外授予管理权限。
+		if err := writeServiceRetry(path, serviceRetryState{Slow: true, LastDNSFailure: state.LastDNSFailure}); err != nil {
+			return serviceRetryStateFailure()
+		}
+		emit("retry_restart", map[string]any{"attempts": state.Attempts, "restart_seconds": int(serviceRestartDelay.Seconds())})
+		return 1
+	}
 	if initial {
 		state.Until = now.Add(serviceRetryWindow)
 	} else {
-		if !now.Before(state.Until) {
-			return serviceRetryExhausted(state.Attempts)
-		}
 		state.Attempts++
 	}
-	// 在连接前落盘，防止启动超时杀掉进程时丢失本轮重试次数。
-	if err := writeServiceRetry(path, state); err != nil {
+	// 先保存次数，但只在内存中保留上次解析失败。若本次连接中途被杀，
+	// 下一进程不能把未完成的尝试也当成一次解析失败。
+	pending := state
+	pending.LastDNSFailure = ""
+	if err := writeServiceRetry(path, pending); err != nil {
 		return serviceRetryStateFailure()
 	}
-	err = connect(func() {
+	err = connect(&state, func() {
 		initial = true
+		state = serviceRetryState{}
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			emit("error", map[string]any{"code": "retry_state_cleanup_failed"})
 		}
 	})
 	notifySystemd("STOPPING=1\nSTATUS=VPN disconnected")
 	emit("stopped", map[string]any{"ok": err == nil})
-	if err != nil {
-		if serviceExitCode == 1 && initial && ctx.Err() == nil {
-			// 首次连接失败或已建立的隧道断开时，从故障时刻开始计算新的一小时。
-			if err := writeServiceRetry(path, serviceRetryState{Until: time.Now().Add(serviceRetryWindow)}); err != nil {
-				return serviceRetryStateFailure()
-			}
-		}
-		return serviceExitCode
+	if err == nil || ctx.Err() != nil {
+		return 0
 	}
-	return 0
+	if serviceExitCode == 1 && (initial || state.LastDNSFailure != "") {
+		if initial {
+			// 首次失败或已建立的隧道断开时才开始新一轮快速重试。
+			state.Until = time.Now().Add(serviceRetryWindow)
+		}
+		if err := writeServiceRetry(path, state); err != nil {
+			return serviceRetryStateFailure()
+		}
+	}
+	return serviceExitCode
 }
 
 func serviceRetryStateFailure() int {
 	emit("error", map[string]any{"code": "retry_state_failed"})
-	return serviceRetryStopped
-}
-
-func serviceRetryExhausted(attempts int) int {
-	emit("error", map[string]any{"code": "retry_exhausted", "attempts": attempts, "window_seconds": int(serviceRetryWindow.Seconds())})
 	return serviceRetryStopped
 }

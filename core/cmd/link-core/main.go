@@ -236,10 +236,10 @@ func run(reader *bufio.Reader) error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer cancel()
-	return runRequest(ctx, req, reader, nil)
+	return runRequest(ctx, req, reader, nil, nil)
 }
 
-func runRequest(parent context.Context, req Request, reader *bufio.Reader, onConnected func()) error {
+func runRequest(parent context.Context, req Request, reader *bufio.Reader, cache gatewayCache, onConnected func()) error {
 	if err := platformGuard(); err != nil {
 		emit("error", map[string]any{"code": "isolation_failed"})
 		return err
@@ -270,18 +270,11 @@ func runRequest(parent context.Context, req Request, reader *bufio.Reader, onCon
 		}()
 	}
 	gateway := req.Server
-	host, _, _ := net.SplitHostPort(gateway)
-	resolveContext, stopResolve := context.WithTimeout(ctx, 10*time.Second)
-	resolved, err := net.DefaultResolver.LookupIPAddr(resolveContext, host)
-	stopResolve()
-	if err != nil || len(resolved) == 0 {
-		emit("error", map[string]any{"code": "resolve_failed"})
-		return errors.New("server resolution failed")
+	protected, cached, err := resolveGateway(ctx, gateway, req.Fingerprint, cache, net.DefaultResolver.LookupIPAddr)
+	if err != nil {
+		return err
 	}
-	protected := make([]net.IP, 0, len(resolved))
-	for _, address := range resolved {
-		protected = append(protected, address.IP)
-	}
+	// 缓存只替代底层拨号地址，协议主机名、证书校验和路由保护始终走同一条路径。
 	emit("status", map[string]any{"state": "verifying"})
 	modern := true
 	transport := newProtocolClient(ec.Options{Server: gateway, VerifyPeerCertificate: verify, ModernTunnel: true}, protected...)
@@ -419,6 +412,9 @@ func runRequest(parent context.Context, req Request, reader *bufio.Reader, onCon
 	dns, _ := c.DNSServer()
 	icmpRules := resourceIndex.ICMPRuleCount()
 	if onConnected != nil {
+		if tunnel, ok := conn.(*ec.L3Conn); ok && cache != nil && !cached {
+			cache.saveGateway(gateway, req.Fingerprint, tunnel.GatewayIP())
+		}
 		onConnected()
 	}
 	connected := map[string]any{"address": address.String(), "routes": count, "skipped_routes": skipped, "interface": interfaceName, "legacy": !modern, "dns_available": dns != "", "icmp_rules": icmpRules, "legacy_ping_compat": !modern && icmpRules == 0}

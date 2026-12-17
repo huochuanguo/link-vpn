@@ -196,7 +196,7 @@ func (s *vpnService) Execute(args []string, requests <-chan svc.ChangeRequest, c
 	changes <- svc.Status{State: svc.StartPending}
 	ctx, cancel := context.WithCancel(context.Background())
 	hub := newServiceHub(ctx, func(ctx context.Context, req Request, onConnected func()) error {
-		return runRequest(ctx, req, nil, onConnected)
+		return runRequest(ctx, req, nil, nil, onConnected)
 	})
 	server := newIpcServer(ipcPipeName, hub)
 	hub.setBroadcast(server.broadcast)

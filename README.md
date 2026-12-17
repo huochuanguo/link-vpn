@@ -4,13 +4,13 @@ Link VPN 是独立的 VPN 客户端，服务器地址由用户填写，不内置
 
 | 版本 | 适用环境 | 使用方式 | 分发格式 |
 | --- | --- | --- | --- |
-| Desktop 0.4.0 | Ubuntu 24.04，amd64/x86_64，图形桌面 | GTK 界面、系统密钥环；关闭窗口即断开 | 带已编译核心的 `.tar.gz` 安装包 |
-| Server 0.4.0 | Ubuntu 22.04 / 24.04，amd64/x86_64，systemd 249+ | 命令行、加密凭据、后台运行、可选开机自启 | `.deb` 安装包 |
-| Windows 0.4.0 | Windows 10/11 x64 | WPF 界面 + 系统服务；按需启动服务，关闭窗口即断开 | Inno Setup 安装包 `.exe` |
+| Desktop 0.4.1 | Ubuntu 24.04，amd64/x86_64，图形桌面 | GTK 界面、系统密钥环；关闭窗口即断开 | 带已编译核心的 `.tar.gz` 安装包 |
+| Server 0.4.1 | Ubuntu 22.04 / 24.04，amd64/x86_64，systemd 249+ | 命令行、加密凭据、后台运行、可选开机自启 | `.deb` 安装包 |
+| Windows 0.4.1 | Windows 10/11 x64 | WPF 界面 + 系统服务；按需启动服务，关闭窗口即断开 | Inno Setup 安装包 `.exe` |
 
 Server 版也是用来访问内网的 VPN **客户端**，不会把机器变成供其他设备接入的 VPN 服务端或共享网关。Ubuntu 22.04 目前适配的是 Server 版；桌面版使用较新的 libadwaita 控件，不能据此视为已支持 22.04。Windows 版的安装、安全模型与验证清单见 [WINDOWS.md](WINDOWS.md)。
 
-**下载预编译版本**：[Link VPN v0.4.0](https://github.com/huochuanguo/link-vpn/releases/tag/v0.4.0)。三个版本使用同一个版本号与 GitHub Release，按环境下载对应的安装包；共用一份完整源码和 `SHA256SUMS`。
+**下载预编译版本**：[GitHub Releases](https://github.com/huochuanguo/link-vpn/releases)。三个版本使用同一个版本号与 GitHub Release，按环境下载对应的安装包；共用一份完整源码和 `SHA256SUMS`。
 
 ## 一、从源码打包
 
@@ -33,13 +33,13 @@ python3 packaging/build_release.py --output dist/release
 
 ```text
 dist/release/
-├── link-vpn-desktop_0.4.0_ubuntu24.04_amd64.tar.gz
-├── link-vpn-server_0.4.0_amd64.deb
-├── link-vpn-0.4.0-source.tar.gz
+├── link-vpn-desktop_0.4.1_ubuntu24.04_amd64.tar.gz
+├── link-vpn-server_0.4.1_amd64.deb
+├── link-vpn-0.4.1-source.tar.gz
 └── SHA256SUMS
 ```
 
-将这四个文件上传至同一个 `v0.4.0` Release。如只需构建一个客户端，可使用下面的单独打包命令。在具备 Windows 工具链的机器上，`python3 packaging/build_release.py --windows` 会额外生成 Windows 安装器并纳入 `SHA256SUMS`。
+将这四个文件上传至同一个 `v0.4.1` Release。如只需构建一个客户端，可使用下面的单独打包命令。在具备 Windows 工具链的机器上，`python3 packaging/build_release.py --windows` 会额外生成 Windows 安装器并纳入 `SHA256SUMS`。
 
 ### 单独打包桌面客户端
 
@@ -51,8 +51,8 @@ python3 packaging/build_desktop.py --output dist/desktop
 
 ```text
 dist/desktop/
-├── link-vpn-desktop_0.4.0_ubuntu24.04_amd64.tar.gz
-├── link-vpn-desktop-0.4.0-source.tar.gz
+├── link-vpn-desktop_0.4.1_ubuntu24.04_amd64.tar.gz
+├── link-vpn-desktop-0.4.1-source.tar.gz
 └── SHA256SUMS
 ```
 
@@ -70,8 +70,8 @@ python3 packaging/build_server.py --output dist/server
 
 ```text
 dist/server/
-├── link-vpn-server_0.4.0_amd64.deb
-├── link-vpn-0.4.0-source.tar.gz
+├── link-vpn-server_0.4.1_amd64.deb
+├── link-vpn-0.4.1-source.tar.gz
 └── SHA256SUMS
 ```
 
@@ -89,7 +89,7 @@ python packaging\build_windows.py --output dist\windows
 
 ```text
 dist/windows/
-├── LinkVPN-0.4.0-setup-x64.exe
+├── LinkVPN-0.4.1-setup-x64.exe
 └── SHA256SUMS
 ```
 
@@ -121,8 +121,8 @@ sudo apt install python3 python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 \
 将桌面分发压缩包复制到目标机器，在该文件所在目录执行：
 
 ```bash
-tar -xzf link-vpn-desktop_0.4.0_ubuntu24.04_amd64.tar.gz
-cd link-vpn-desktop-0.4.0
+tar -xzf link-vpn-desktop_0.4.1_ubuntu24.04_amd64.tar.gz
+cd link-vpn-desktop-0.4.1
 python3 -I install.py
 ```
 
@@ -170,7 +170,7 @@ python3 -I install.py
 在 `.deb` 所在目录执行：
 
 ```bash
-sudo apt install ./link-vpn-server_0.4.0_amd64.deb
+sudo apt install ./link-vpn-server_0.4.1_amd64.deb
 sudo link-vpn-server configure
 ```
 
@@ -214,16 +214,20 @@ sudo link-vpn-server stop
 sudo link-vpn-server disable
 ```
 
-也可以直接用 `systemctl` / `journalctl` 管理 `link-vpn-server.service`。对于原本允许自动重试的失败，从首次失败或已建立的隧道断开起，在 1 小时内重试：首次等 30 秒，之后每次失败后依次等 1 分钟、2 分钟、5 分钟，后续保持 5 分钟。成功连接后重置窗口；到期不再发起新的连接，并记录 `retry_exhausted`。原有认证、证书及配置等错误的停止规则不变。过期后可用 `sudo link-vpn-server start` 手动启动；如果正在退避，使用 `sudo link-vpn-server restart` 可清除等待并立即尝试。
+也可以直接用 `systemctl` / `journalctl` 管理 `link-vpn-server.service`。Server 0.4.1 起，原本允许自动重试的故障按以下节奏恢复。
+
+- 首小时依次等 30 秒、1 分钟、2 分钟、5 分钟，此后每次失败等 5 分钟。满一小时仍未恢复，清除本轮退避计数，由 systemd 重新启动核心并重新读取凭据。若仍失败，每 30 分钟继续尝试，成功即重置。
+- 每次优先解析网关域名。同一网关连续两次解析失败时，可使用最近 7 天内通过正常解析成功建立隧道的对端 IP。原域名、端口和固定证书指纹仍然有效。首次升级需成功连接一次才能建立缓存。
+- 认证、证书或配置错误仍停止自动重试。手动 `stop` 或 `disable` 会终止当前重试，`sudo link-vpn-server restart` 可跳过等待立即重连。详见 [Server 维护说明](SERVER.md)。
 
 修改地址、账号、密码或证书前，先 `sudo link-vpn-server stop`，再执行 `configure` 和 `start`。
 
 ### 升级与卸载
 
-从 0.3.1 至 0.3.7 升级到 0.4.0，**无需重新配置账号密码或证书**：
+从 0.3.1 至 0.3.8 升级到 0.4.1，**无需重新配置账号密码或证书**：
 
 ```bash
-sudo apt install ./link-vpn-server_0.4.0_amd64.deb
+sudo apt install ./link-vpn-server_0.4.1_amd64.deb
 sudo link-vpn-server restart
 ```
 

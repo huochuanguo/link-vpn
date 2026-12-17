@@ -28,6 +28,19 @@ type L3Conn struct {
 	recvReopens int
 }
 
+// GatewayIP 返回已建立的接收隧道对端，避免把多地址解析中未实际连通的 IP 写入缓存。
+func (c *L3Conn) GatewayIP() net.IP {
+	stream, ok := c.stream(&c.recvConn).(interface{ RemoteAddr() net.Addr })
+	if !ok {
+		return nil
+	}
+	peer, ok := stream.RemoteAddr().(*net.TCPAddr)
+	if !ok || peer.Zone != "" {
+		return nil
+	}
+	return append(net.IP(nil), peer.IP...)
+}
+
 func (c *L3Conn) stream(slot *io.ReadWriteCloser) io.ReadWriteCloser {
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()

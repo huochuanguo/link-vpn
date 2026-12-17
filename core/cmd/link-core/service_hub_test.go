@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -134,20 +135,20 @@ func TestHubBusyConnectRejectedWhileActive(t *testing.T) {
 
 func TestHubRetriesTransientFailuresWithBackoff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var attempts int
+		var attempts atomic.Int32
 		hub, recorder := newTestHub(t, func(ctx context.Context, req Request, onConnected func()) error {
-			attempts++
+			attempts.Add(1)
 			return errors.New("synthetic tunnel failure")
 		})
 		hub.startConnect(testRequest())
 		synctest.Wait()
-		if attempts != 1 {
-			t.Fatalf("attempts after start = %d, want 1", attempts)
+		if got := attempts.Load(); got != 1 {
+			t.Fatalf("attempts after start = %d, want 1", got)
 		}
 		// The in-process schedule waits the full interval: 30s, 1m, 2m, 5m.
 		for _, step := range []struct {
 			sleep time.Duration
-			want  int
+			want  int32
 		}{
 			{30 * time.Second, 2},
 			{time.Minute, 3},
@@ -156,8 +157,8 @@ func TestHubRetriesTransientFailuresWithBackoff(t *testing.T) {
 		} {
 			time.Sleep(step.sleep)
 			synctest.Wait()
-			if attempts != step.want {
-				t.Fatalf("attempts after %v backoff = %d, want %d", step.sleep, attempts, step.want)
+			if got := attempts.Load(); got != step.want {
+				t.Fatalf("attempts after %v backoff = %d, want %d", step.sleep, got, step.want)
 			}
 		}
 		var waits []int
@@ -187,21 +188,21 @@ func TestHubRetriesTransientFailuresWithBackoff(t *testing.T) {
 
 func TestHubPermanentErrorStopsRetrying(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var attempts int
+		var attempts atomic.Int32
 		hub, recorder := newTestHub(t, func(ctx context.Context, req Request, onConnected func()) error {
-			attempts++
+			attempts.Add(1)
 			emit("error", map[string]any{"code": "authentication_failed"})
 			return errors.New("synthetic authentication failure")
 		})
 		hub.startConnect(testRequest())
 		synctest.Wait()
-		if attempts != 1 {
-			t.Fatalf("attempts = %d, want 1", attempts)
+		if got := attempts.Load(); got != 1 {
+			t.Fatalf("attempts = %d, want 1", got)
 		}
 		time.Sleep(serviceRetryWindow + time.Minute)
 		synctest.Wait()
-		if attempts != 1 {
-			t.Fatalf("permanent error was retried: attempts = %d", attempts)
+		if got := attempts.Load(); got != 1 {
+			t.Fatalf("permanent error was retried: attempts = %d", got)
 		}
 		if !recorder.containsState(hubStateError) {
 			t.Fatalf("error state never broadcast; states=%v", recorder.states())
@@ -215,22 +216,22 @@ func TestHubPermanentErrorStopsRetrying(t *testing.T) {
 
 func TestHubDisconnectDuringBackoffStopsSession(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var attempts int
+		var attempts atomic.Int32
 		hub, _ := newTestHub(t, func(ctx context.Context, req Request, onConnected func()) error {
-			attempts++
+			attempts.Add(1)
 			return errors.New("synthetic tunnel failure")
 		})
 		hub.startConnect(testRequest())
 		synctest.Wait()
-		if attempts != 1 {
-			t.Fatalf("attempts = %d, want 1", attempts)
+		if got := attempts.Load(); got != 1 {
+			t.Fatalf("attempts = %d, want 1", got)
 		}
 		hub.disconnect()
 		synctest.Wait()
 		time.Sleep(10 * time.Minute)
 		synctest.Wait()
-		if attempts != 1 {
-			t.Fatalf("cancelled session kept retrying: attempts = %d", attempts)
+		if got := attempts.Load(); got != 1 {
+			t.Fatalf("cancelled session kept retrying: attempts = %d", got)
 		}
 		if snapshot := hub.statusSnapshot(); snapshot["state"] != hubStateIdle {
 			t.Fatalf("state after cancelled backoff = %v", snapshot)
@@ -240,9 +241,9 @@ func TestHubDisconnectDuringBackoffStopsSession(t *testing.T) {
 
 func TestHubManualReconnectAfterExhaustion(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var attempts int
+		var attempts atomic.Int32
 		hub, recorder := newTestHub(t, func(ctx context.Context, req Request, onConnected func()) error {
-			attempts++
+			attempts.Add(1)
 			return errors.New("synthetic tunnel failure")
 		})
 		hub.startConnect(testRequest())
@@ -254,7 +255,7 @@ func TestHubManualReconnectAfterExhaustion(t *testing.T) {
 		if !recorder.containsState(hubStateRetryExhausted) {
 			t.Fatalf("retry_exhausted never reached; states=%v", recorder.states())
 		}
-		attemptsBeforeReconnect := attempts
+		attemptsBeforeReconnect := attempts.Load()
 		if !hub.startConnect(testRequest()) {
 			t.Fatal("manual connect was rejected after exhaustion")
 		}
@@ -262,8 +263,8 @@ func TestHubManualReconnectAfterExhaustion(t *testing.T) {
 		// The fresh window runs exactly one attempt before it parks on the
 		// first backoff interval; the point is that exhaustion did not block
 		// a manual reconnect.
-		if attempts != attemptsBeforeReconnect+1 {
-			t.Fatalf("manual reconnect attempts = %d, want %d (one fresh attempt)", attempts, attemptsBeforeReconnect+1)
+		if got := attempts.Load(); got != attemptsBeforeReconnect+1 {
+			t.Fatalf("manual reconnect attempts = %d, want %d (one fresh attempt)", got, attemptsBeforeReconnect+1)
 		}
 		if !recorder.containsState(hubStateConnecting) {
 			t.Fatalf("connecting state never broadcast after manual reconnect; states=%v", recorder.states())

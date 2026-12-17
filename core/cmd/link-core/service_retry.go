@@ -11,6 +11,7 @@ import (
 
 const (
 	serviceRetryWindow   = time.Hour
+	serviceSlowInterval  = 30 * time.Minute
 	serviceRestartDelay  = 30 * time.Second
 	serviceStartupBudget = 90 * time.Second
 	serviceRetryStopped  = 75
@@ -28,10 +29,12 @@ func permanentServiceError(code any) bool {
 	return false
 }
 
-// 仅保留本轮重连的截止时间和次数，不保存连接地址或凭据。
+// Until 只控制快速重试阶段。跨进程记录上次解析失败的网关摘要，不存域名或凭据。
 type serviceRetryState struct {
-	Until    time.Time `json:"until"`
-	Attempts int       `json:"attempts"`
+	Until          time.Time `json:"until,omitzero"`
+	Attempts       int       `json:"attempts"`
+	Slow           bool      `json:"slow,omitempty"`
+	LastDNSFailure string    `json:"last_dns_failure,omitempty"`
 }
 
 func readServiceRetry(path string) (serviceRetryState, error) {
@@ -46,19 +49,23 @@ func readServiceRetry(path string) (serviceRetryState, error) {
 	if err := json.Unmarshal(data, &state); err != nil {
 		return state, err
 	}
-	if state.Until.IsZero() || state.Attempts < 0 {
+	if state.Until.IsZero() != state.Slow || state.Attempts < 0 {
 		return state, errors.New("invalid retry state")
 	}
 	return state, nil
 }
 
 func writeServiceRetry(path string, state serviceRetryState) error {
-	file, err := os.CreateTemp(filepath.Dir(path), ".retry-")
+	return writePrivateJSON(path, state)
+}
+
+func writePrivateJSON(path string, value any) error {
+	file, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(file.Name())
-	writeErr := json.NewEncoder(file).Encode(state)
+	writeErr := json.NewEncoder(file).Encode(value)
 	closeErr := file.Close()
 	if err := errors.Join(writeErr, closeErr); err != nil {
 		return err

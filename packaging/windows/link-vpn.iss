@@ -6,7 +6,7 @@
 ; bundled zh_CN.isl translation.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.4.0"
+  #define MyAppVersion "0.4.1"
 #endif
 #ifndef SetupStagingDir
   #define SetupStagingDir "..\..\dist\windows\staging"

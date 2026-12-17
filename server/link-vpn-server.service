@@ -3,7 +3,7 @@ Description=Link VPN background client
 Documentation=file:/usr/share/doc/link-vpn-server/SERVER.md
 Wants=network-online.target
 After=network-online.target
-# 仅为核心启动前失败或快速崩溃兜底，正常重连由核心限制为一小时。
+# 限制快速崩溃循环，正常的快速和低频重试由核心控制间隔。
 StartLimitIntervalSec=10min
 StartLimitBurst=12
 
@@ -21,7 +21,10 @@ TimeoutStartSec=90
 TimeoutStopSec=15
 KillMode=control-group
 RuntimeDirectory=link-vpn-server
+RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=restart
+CacheDirectory=link-vpn-server
+CacheDirectoryMode=0700
 WorkingDirectory=/run/link-vpn-server
 AmbientCapabilities=CAP_NET_ADMIN
 CapabilityBoundingSet=CAP_NET_ADMIN

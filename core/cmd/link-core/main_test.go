@@ -54,6 +54,7 @@ func TestResolvedGatewayAddressesDriveUnderlay(t *testing.T) {
 }
 
 func TestLoginEntryReachesTLSAndRejectsWrongCertificate(t *testing.T) {
+	t.Setenv("NO_PROXY", "*")
 	var requests atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
@@ -63,7 +64,12 @@ func TestLoginEntryReachesTLSAndRejectsWrongCertificate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := newProtocolClient(ec.Options{Server: strings.TrimPrefix(server.URL, "https://"), VerifyPeerCertificate: verify, NonInteractive: true, Auth: ec.AuthOptions{Username: "test", Password: "canary"}})
+	// 拨号使用预选 IP，仍应在提交账号密码之前校验原网关的证书指纹。
+	_, port, err := net.SplitHostPort(server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newProtocolClient(ec.Options{Server: "gateway.invalid:" + port, VerifyPeerCertificate: verify, NonInteractive: true, Auth: ec.AuthOptions{Username: "test", Password: "canary"}}, net.ParseIP("127.0.0.1"))
 	defer c.Close()
 	if err := c.Setup(); err == nil || !strings.Contains(err.Error(), "certificate pin mismatch") {
 		t.Fatalf("login did not reach pinned TLS verification: %v", err)

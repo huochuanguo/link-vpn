@@ -50,6 +50,11 @@ class ServerPackagingTests(unittest.TestCase):
             self.assertTrue(os.access(launcher, os.X_OK))
             unit = unpacked / 'usr/lib/systemd/system/link-vpn-server.service'
             self.assertNotIn(b'\r', unit.read_bytes())
+            settings = unit.read_text().splitlines()
+            for setting in ('Restart=on-failure', 'RestartSec=30s', 'RestartPreventExitStatus=75 78',
+                            'RuntimeDirectoryPreserve=restart', 'CacheDirectory=link-vpn-server',
+                            'CacheDirectoryMode=0700'):
+                self.assertIn(setting, settings)
             if os.access('/usr/bin/python3', os.X_OK):
                 self.assertEqual(subprocess.check_output([str(launcher), '--version'], text=True).strip(),
                                  f'Link VPN Server {builder.VERSION}')

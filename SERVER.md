@@ -1,4 +1,4 @@
-# Link VPN Server 0.3.8
+# Link VPN Server 0.4.1
 
 适用于 **Ubuntu Server 22.04 / 24.04、amd64/x86_64、Python 3.10+、systemd 249+**。这是在服务器上运行的 VPN 客户端，用来访问获得授权的内网；不会把这台机器变成供其他设备接入的 VPN 服务端或共享网关。
 
@@ -9,7 +9,7 @@
 将 `.deb` 复制到目标服务器，在该文件所在目录运行：
 
 ```bash
-sudo apt install ./link-vpn-server_0.3.8_amd64.deb
+sudo apt install ./link-vpn-server_0.4.1_amd64.deb
 sudo link-vpn-server configure
 sudo link-vpn-server start
 link-vpn-server status
@@ -46,9 +46,25 @@ sudo link-vpn-server start
 
 也可直接使用 `systemctl` / `journalctl` 管理 `link-vpn-server.service`。服务的 `active (running)` 表示曾完成隧道和路由初始化；目标内网服务是否可达仍取决于访问权限与服务状态。
 
-原本允许自动重试的失败（例如 `resolve_failed` 或 `connection_lost`）会在 1 小时内重连。从首次失败或已建立的隧道断开计时，第一次等 30 秒，之后每次失败后依次等 1 分钟、2 分钟、5 分钟，后续保持 5 分钟。连接成功即清除本轮窗口；到期不再发起新的连接，并记录 `retry_exhausted`。systemd 启动限流仍保留，防止反复启动就崩溃或刚连上就立即断开时形成循环。
+### 断线恢复
 
-原有错误分类不变：证书变化、配置错误、认证失败等返回状态 78，不会自动重试。认证阶段的网络错误如果沿用现有逻辑被归类为认证失败，仍需手动重连，以免反复提交凭据导致锁号。到期后可用 `sudo link-vpn-server start` 手动启动；如果还在等待，可用 `sudo link-vpn-server restart` 立即尝试并刷新窗口。退避期间可能显示 `activating`，只有隧道和路由就绪后才显示 `active`。
+从首次可重试故障或已建立的隧道断开计时。每次失败由 systemd 在 30 秒后启动新进程，核心只补足剩余的等待时间。日志中的 `retry_wait.seconds` 是补足时间。
+
+| 阶段 | 行为 |
+| --- | --- |
+| 首小时 | 依次等 30 秒、1 分钟、2 分钟、5 分钟，此后每次失败等 5 分钟 |
+| 满一小时 | 记录 `retry_restart` 并重置快速重试计数。systemd 重新启动核心，新进程读取凭据后立即尝试一次 |
+| 此后 | 每次失败等 30 分钟继续尝试。连接成功即清除重试状态，下一次断线从快速重试开始 |
+
+退避期间可能显示 `activating`，只有隧道和路由就绪后才显示 `active`。手动执行 `sudo link-vpn-server restart` 可取消等待、清除运行状态并立即尝试。主动 `stop` 或 `disable` 后不会被自动拉起。没有额外的定时任务，也不会定时中断健康连接。
+
+原有错误分类不变。证书变化、配置错误、认证失败等返回状态 78，需要人工处理。认证阶段的网络错误如被归类为认证失败，也会停止重试，以免反复提交凭据导致锁号。重试状态读写错误返回状态 75。systemd 仍会对短时间内反复崩溃等异常启动限流。
+
+### 网关解析与缓存
+
+每次连接都先解析网关域名，解析超时为 10 秒。失败时 `resolve_failed.reason` 只记录超时、无记录等类别。相同域名、端口和证书指纹连续两次解析失败后，如有有效缓存，记录 `gateway_cache_used`，用上一次实际连通的网关 IP 拨号。DNS 一旦恢复立即优先使用新的解析结果。缓存不会替代证书校验、改变网关域名或修改系统 DNS。
+
+缓存位于 systemd 管理的 `/var/cache/link-vpn-server/gateway.json`，目录权限 0700，文件权限 0600。仅保存网关和指纹的组合摘要、接收隧道实际对端 IP 和保存时间。只有正常解析并且隧道、路由就绪后才写入，有效期 7 天，使用缓存连接不会延长有效期。手动重启保留缓存，但会清除连续失败记录。缓存缺失、损坏、过期或不匹配时继续按正常节奏重试。在服务已停止时可运行 `sudo systemctl clean --what=cache link-vpn-server.service` 清除缓存。
 
 ## 凭据与权限
 
@@ -62,6 +78,8 @@ sudo link-vpn-server start
 部分服务器使用 TLS 1.1 / RC4 隧道，协议加密风险仍然存在，内网应用应使用 SSH、HTTPS 或启用 TLS 的数据库连接。证书变化必须重新核验，后台模式不会自动接受新指纹。不自动接管内网 DNS，也不增加 IP 转发或 NAT 规则。
 
 ## 升级、卸载与源码
+
+0.4.1 延长无人值守恢复时间并增加网关 IP 缓存。从 0.3.1–0.3.8 升级后执行 `sudo link-vpn-server restart` 即可，无需重新配置。首次正常连接成功后才有可用的缓存。
 
 0.3.8 与桌面版使用同一个发布版本，凭据格式和重连策略不变。下载可直接前往 [统一发布页](https://github.com/huochuanguo/link-vpn/releases/tag/v0.3.8)。
 

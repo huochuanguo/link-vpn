@@ -6,7 +6,7 @@ Windows 10/11 x64 图形客户端：WPF 界面 + 承载数据面的系统服务�
 
 ## 一、安装
 
-1. 从 Release 下载 `LinkVPN-0.4.0-setup-x64.exe`，按 `SHA256SUMS` 校验。
+1. 从 Release 下载 `LinkVPN-0.4.1-setup-x64.exe`，按 `SHA256SUMS` 校验。
 2. 运行安装程序（唯一的 UAC 授权点）。安装内容：
    - `C:\Program Files\LinkVPN\`：界面 `LinkVPN.exe`、自包含 .NET 运行时、核心 `link-core.exe`、`wintun.dll` 及许可文本；
    - Windows 服务 **Link VPN Service**（服务名 `LinkVPN`，LocalSystem，手动启动）。
@@ -69,7 +69,7 @@ dotnet test gui/LinkVPN.Client.Tests
 
 1. 安装：一次 UAC；服务出现且为"手动"启动；安装目录含界面、核心、`wintun.dll` 与许可文本。
 2. 首次连接：填写配置 → 检查证书 → 核对指纹 → 固定 → 连接（无 UAC）→ 状态"已连接"。
-3. `route print`：出现网关授权的内网路由（显示"在链路内"属正常）；默认路由未被修改。若"已连接"但内网不可达：先排查本机其他 VPN/安全客户端对资源 IP 的拦截（例如 EasyConnect 官方客户端的常驻驱动会在其自身隧道未连接时拒直连资源 IP），再看界面配置/跳过的路由条数，并用"连接检查 → 测试地址"定位。
+3. `route print`：默认路由应保持不变。授权子网会有一条首地址的直连主机路由和一条以该地址为下一跳的子网路由，单个主机则只有直连路由。若仅个别主机不可达，用 `Find-NetRoute -RemoteIPAddress 192.0.2.251`（替换为实际地址）检查是否命中意外的 Local /32，再检查界面跳过的路由条数和“连接检查 → 测试地址”。
 4. 内网实测：SSH/数据库/网页按授权规则可达；未授权端口不可达。
 5. 断开：路由清空、虚拟网卡消失；服务仍在运行（空闲）。
 6. 断线退避：拔线/断网观察 30 秒、1 分钟、2 分钟、5 分钟重试与 1 小时窗口；认证错误不重试。

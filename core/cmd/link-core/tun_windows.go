@@ -119,33 +119,44 @@ func securityFields() map[string]any {
 	return map[string]any{"capabilities": "service"}
 }
 
-// newRoutes manages resource routes through the IP Helper API in pure Go.
-// Routes are on-link (no next hop) via the adapter LUID; explicit removal
-// before the adapter closes keeps the table deterministic even if the stack
-// did not flush them. Live captures on Windows 11 confirmed on-link delivery
-// works on wintun: the adapter is NOARP, the stack creates Permanent neighbor
-// entries for on-link targets, and a next hop equal to the adapter's own
-// address is normalized back to on-link anyway.
 func newRoutes(device TunDevice) (*routeManager, error) {
 	tunnel, ok := device.(*winTun)
 	if !ok {
 		return nil, errors.New("unexpected tunnel device")
 	}
 	luid := winipcfg.LUID(tunnel.luid)
+	return newWindowsRouteManager(luid.AddRoute, luid.DeleteRoute), nil
+}
+
+func newWindowsRouteManager(add func(netip.Prefix, netip.Addr, uint32) error, remove func(netip.Prefix, netip.Addr) error) *routeManager {
+	direct := netip.IPv4Unspecified()
 	return newRouteManager(
 		func(cidr string) error {
 			prefix, err := netip.ParsePrefix(cidr)
-			if err != nil {
+			if err != nil || !prefix.Addr().Is4() || prefix.Bits() == 0 || prefix != prefix.Masked() || prefix.Addr().IsUnspecified() {
+				return fmt.Errorf("invalid IPv4 resource route: %s", cidr)
+			}
+			// Windows 会把直连子网的末地址当成广播地址。仅将首地址设为直连，
+			// 再用它作为整个授权前缀的下一跳，不引入范围外的地址。
+			base := prefix.Addr()
+			host := netip.PrefixFrom(base, 32)
+			if err := add(host, direct, 1); err != nil || prefix == host {
 				return err
 			}
-			return luid.AddRoute(prefix, netip.IPv4Unspecified(), 1)
+			if err := add(prefix, base, 1); err != nil {
+				return errors.Join(err, remove(host, direct))
+			}
+			return nil
 		},
 		func(cidr string) error {
-			prefix, err := netip.ParsePrefix(cidr)
-			if err != nil {
-				return err
+			// 只会收到已成功安装的前缀。先移除依赖项，再清理直连主机路由。
+			prefix := netip.MustParsePrefix(cidr)
+			base := prefix.Addr()
+			var err error
+			if prefix.Bits() != 32 {
+				err = remove(prefix, base)
 			}
-			return luid.DeleteRoute(prefix, netip.IPv4Unspecified())
+			return errors.Join(err, remove(netip.PrefixFrom(base, 32), direct))
 		},
-	), nil
+	)
 }
